@@ -2,8 +2,10 @@
   "name": "broker-training-tracker",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Standalone RM-Wise Broker Training & Project Familiarisation Tracker with VP Sales Dashboard",
   "dependencies": {
-    "@netlify/blobs": "^8.1.0"
+    "@netlify/blobs": "^8.1.0",
+    "@vercel/blob": "^1.1.1"
   }
 }
