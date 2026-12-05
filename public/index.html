@@ -3,45 +3,118 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Broker Training &amp; Project Familiarisation Tracker — RM Matrix &amp; VP Dashboard</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <title>Broker Training &amp; Project Familiarisation Tracker — RM &amp; VP Portals</title>
+  <link rel="stylesheet" href="./styles.css?v=2" />
 </head>
 <body>
-  <div id="app" class="app-shell">
-    <!-- Sidebar Navigation (hidden in ?mode=form RM-only mode) -->
+  <!-- =========================================================
+       DEDICATED ROLE-BASED LOGIN SCREEN (RM PORTAL / VP PORTAL)
+       ========================================================= -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark lg">BT</div>
+        <div>
+          <div class="auth-brand-title">Broker Training &amp; Familiarisation Tracker</div>
+          <div class="auth-brand-sub">RM-Wise Matrix, Attendance &amp; VP Sales Reporting System</div>
+        </div>
+      </div>
+
+      <!-- Portal Switcher (hidden when locked to ?portal=rm or ?portal=vp) -->
+      <div id="auth-portal-switcher" class="auth-switcher hidden">
+        <button type="button" class="auth-switch-btn active" data-portal-tab="rm">
+          <span>👤</span> RM Portal Login
+        </button>
+        <button type="button" class="auth-switch-btn" data-portal-tab="vp">
+          <span>📊</span> VP Sales Login
+        </button>
+      </div>
+
+      <!-- Active Portal Header -->
+      <div id="auth-portal-banner" class="auth-portal-banner rm-theme">
+        <div id="auth-portal-badge" class="auth-portal-pill">RELATIONSHIP MANAGER PORTAL</div>
+        <h1 id="auth-portal-heading">RM User Login</h1>
+        <p id="auth-portal-desc">Sign in to submit your assigned broker trainings (A–F), attendance &amp; daily reports. Your workspace is strictly isolated to your own brokers.</p>
+      </div>
+
+      <!-- Login Form -->
+      <form id="login-form" class="auth-form" autocomplete="on" novalidate>
+        <div class="field">
+          <label for="login-username">Username <span class="req">*</span></label>
+          <input type="text" id="login-username" placeholder="e.g., rm1" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="login-password">Password <span class="req">*</span></label>
+          <input type="password" id="login-password" placeholder="Enter your password" autocomplete="current-password" required />
+        </div>
+        <div id="login-error" class="auth-error hidden"></div>
+        <button type="submit" id="login-submit-btn" class="btn btn-primary btn-lg btn-full">Sign In to RM Portal</button>
+      </form>
+
+      <div id="auth-demo-hint" class="auth-demo-hint">
+        <div class="auth-demo-title" id="auth-demo-title">Default Setup Credentials</div>
+        <div id="auth-demo-body" class="auth-demo-grid"></div>
+      </div>
+
+      <div class="auth-footer-bar">
+        <span id="auth-sync-pill" class="sync-pill local"><span class="sync-dot"></span><span id="auth-sync-text">Connecting...</span></span>
+        <span id="auth-portal-alt-link"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       MAIN AUTHENTICATED APPLICATION SHELL
+       ========================================================= -->
+  <div id="app" class="app-shell hidden">
+    <!-- Sidebar Navigation -->
     <aside id="sidebar" class="sidebar" aria-label="Primary Navigation">
       <div class="brand">
         <div class="brand-mark">BT</div>
         <div class="brand-text">
           <div class="brand-title">Broker Training</div>
-          <div class="brand-sub">RM Matrix &amp; VP Tracker</div>
+          <div id="sidebar-role-subtitle" class="brand-sub">Portal</div>
+        </div>
+      </div>
+
+      <!-- Logged-in User Card -->
+      <div class="user-profile-card">
+        <div class="user-avatar" id="user-avatar-initials">VP</div>
+        <div class="user-meta">
+          <div class="user-display-name" id="user-display-name">VP Sales</div>
+          <div class="user-role-tag" id="user-role-tag">VP Executive Access</div>
         </div>
       </div>
 
       <nav class="nav-list">
-        <button class="nav-item active" data-view="vp-dashboard">
+        <!-- VP-ONLY NAV ITEM -->
+        <button class="nav-item vp-only" data-view="vp-dashboard">
           <span class="nav-icon">📊</span>
           <span>VP Sales Dashboard</span>
         </button>
+
+        <!-- SHARED NAV ITEMS (Data strictly scoped per RM when logged in as RM) -->
         <button class="nav-item" data-view="submit-form">
           <span class="nav-icon">📝</span>
-          <span>RM Submission Form</span>
+          <span id="nav-label-submit">RM Submission Form</span>
         </button>
         <button class="nav-item" data-view="master-matrix">
           <span class="nav-icon">📋</span>
-          <span>Master Broker Matrix</span>
+          <span id="nav-label-matrix">Master Broker Matrix</span>
         </button>
         <button class="nav-item" data-view="attendance">
           <span class="nav-icon">👥</span>
-          <span>Attendance &amp; Register</span>
+          <span id="nav-label-attendance">Attendance &amp; Register</span>
         </button>
         <button class="nav-item" data-view="daily-reports">
           <span class="nav-icon">📅</span>
-          <span>Daily RM Reports</span>
+          <span id="nav-label-daily">Daily RM Reports</span>
         </button>
-        <button class="nav-item" data-view="settings">
-          <span class="nav-icon">⚙️</span>
-          <span>Team &amp; Sync Setup</span>
+
+        <!-- VP-ONLY NAV ITEM -->
+        <button class="nav-item vp-only" data-view="settings">
+          <span class="nav-icon">🔐</span>
+          <span>Team, Logins &amp; Sync</span>
         </button>
       </nav>
 
@@ -50,8 +123,11 @@
           <span class="sync-dot"></span>
           <span id="sync-status-text">Local Mode</span>
         </div>
-        <button id="copy-form-link-btn" class="btn btn-outline btn-sm btn-full" title="Copy direct link for RMs to submit forms">
-          🔗 Copy RM Form Link
+        <button id="copy-form-link-btn" class="btn btn-outline btn-sm btn-full vp-only" title="Copy direct RM Portal Login URL">
+          🔗 Copy RM Portal Link
+        </button>
+        <button id="logout-btn" class="btn btn-danger-outline btn-sm btn-full">
+          🚪 Sign Out
         </button>
         <div class="sidebar-rule-note">
           <strong>Rule:</strong> 6/6 Milestones (A–F) = <span>FULLY TRAINED</span>. 0–5/6 = <span>PENDING</span>.
@@ -62,31 +138,23 @@
     <!-- Mobile Topbar -->
     <header class="mobile-topbar">
       <button id="mobile-menu-btn" class="icon-btn" aria-label="Toggle menu">☰</button>
-      <div class="mobile-brand">Broker Training Tracker</div>
-      <button id="mobile-quick-submit" class="btn btn-primary btn-xs">+ Submit</button>
-    </header>
-
-    <!-- RM-Only Form Mode Topbar (only visible when ?mode=form) -->
-    <header id="rm-only-header" class="rm-only-header hidden">
-      <div class="rm-only-header-inner">
-        <div class="brand">
-          <div class="brand-mark">BT</div>
-          <div class="brand-text">
-            <div class="brand-title">Broker Training &amp; Familiarisation Form</div>
-            <div class="brand-sub">Official RM Submission Portal — Milestones A–F &amp; Daily Reporting</div>
-          </div>
-        </div>
-        <div class="rm-only-actions">
-          <span id="rm-sync-badge" class="sync-pill local"><span class="sync-dot"></span><span class="rm-sync-text">Local Mode</span></span>
-          <button id="switch-to-vp-btn" class="btn btn-outline btn-sm">📊 Open VP Dashboard</button>
-        </div>
-      </div>
+      <div class="mobile-brand" id="mobile-brand-title">Broker Training Tracker</div>
+      <button id="mobile-logout-btn" class="btn btn-outline btn-xs" style="color:#fff;border-color:rgba(255,255,255,0.28);">Sign Out</button>
     </header>
 
     <!-- Main Content Area -->
     <main class="main-content">
-      <!-- Sample Data Banner -->
-      <div id="sample-banner" class="sample-banner hidden">
+      <!-- RM Isolation Banner (shown only to RM users) -->
+      <div id="rm-scope-banner" class="rm-scope-banner hidden">
+        <div>
+          <strong>🔒 Dedicated RM Workspace — <span id="rm-scope-name"></span>:</strong>
+          You are viewing and submitting strictly for your own assigned broker companies. Other RMs' records and VP reports are restricted.
+        </div>
+        <button id="rm-refresh-btn" class="btn btn-outline btn-xs">↻ Sync Now</button>
+      </div>
+
+      <!-- Sample Data Banner (VP only) -->
+      <div id="sample-banner" class="sample-banner hidden vp-only">
         <div class="sample-banner-text">
           <strong>Demo Data Loaded:</strong> Sample RM &amp; Broker records are shown so you can preview the VP Dashboard immediately.
         </div>
@@ -96,12 +164,12 @@
         </div>
       </div>
 
-      <!-- VIEW 1: VP SALES MANAGEMENT DASHBOARD -->
-      <section id="view-vp-dashboard" class="view active">
+      <!-- VIEW 1: VP SALES MANAGEMENT DASHBOARD (VP ONLY) -->
+      <section id="view-vp-dashboard" class="view vp-only">
         <div class="page-header">
           <div>
             <h1>VP Sales — Management Dashboard</h1>
-            <p class="subtitle">RM-wise category achievement (Milestones A–F), broker training completion &amp; weekly executive review</p>
+            <p class="subtitle">RM-wise category achievement (Milestones A–F), broker training completion &amp; weekly executive review across all RMs</p>
           </div>
           <div class="header-actions no-print">
             <select id="vp-rm-filter" class="select-input" aria-label="Filter by RM">
@@ -113,16 +181,13 @@
           </div>
         </div>
 
-        <!-- Print-Only Executive Header -->
         <div class="print-only print-header">
           <h2>BROKER TRAINING &amp; PROJECT FAMILIARISATION TRACKER</h2>
           <p>VP Sales Management Review Report &bull; Generated on <span id="print-date"></span></p>
         </div>
 
-        <!-- Primary KPI Cards -->
         <div id="vp-kpi-grid" class="kpi-grid"></div>
 
-        <!-- Six Mandatory Training Milestones Breakdown (A-F) -->
         <div class="card">
           <div class="card-header">
             <div>
@@ -134,7 +199,6 @@
           <div id="vp-milestone-cards" class="milestone-kpi-grid"></div>
         </div>
 
-        <!-- HERO TABLE: RM-Wise Training Categories Achieved (A-F) + Performance Scorecard -->
         <div class="card">
           <div class="card-header">
             <div>
@@ -172,7 +236,6 @@
           </div>
         </div>
 
-        <!-- Interactive Visual Charts Row -->
         <div class="charts-grid">
           <div class="card">
             <div class="card-header">
@@ -194,7 +257,6 @@
           </div>
         </div>
 
-        <!-- RM-Wise Category Comparison Visual Matrix + Actionable Follow-up Watchlist -->
         <div class="charts-grid">
           <div class="card">
             <div class="card-header">
@@ -216,7 +278,6 @@
           </div>
         </div>
 
-        <!-- Management Review & Sign-Off Block (Section 8 — visible in report & print) -->
         <div class="card signoff-card">
           <div class="card-header">
             <h3>Management Review &amp; Sign-Off</h3>
@@ -244,15 +305,15 @@
         </div>
       </section>
 
-      <!-- VIEW 2: RM SUBMISSION FORM (GOOGLE FORM STYLE) -->
+      <!-- VIEW 2: RM SUBMISSION FORM -->
       <section id="view-submit-form" class="view">
         <div class="form-container">
           <div class="form-hero-banner">
             <div class="form-hero-accent"></div>
             <div class="form-hero-body">
               <div class="form-hero-tag">BROKER TRAINING &amp; PROJECT FAMILIARISATION TRACKER</div>
-              <h1>RM Activity &amp; Training Submission Form</h1>
-              <p>Submit completed training presentations (A–C), physical site visits (D–F) with attendance evidence, daily end-of-day reports, or register newly assigned broker companies. All entries update the Master Matrix &amp; VP Dashboard instantly.</p>
+              <h1 id="submit-form-heading">RM Activity &amp; Training Submission Form</h1>
+              <p id="submit-form-sub">Submit completed training presentations (A–C), physical site visits (D–F) with attendance evidence, daily end-of-day reports, or register newly assigned broker companies.</p>
               <div class="form-tabs">
                 <button class="form-tab active" data-form-tab="milestone">
                   <span class="tab-badge">1</span> Log Milestone (A–F) &amp; Attendance
@@ -275,15 +336,15 @@
                 <div class="field">
                   <label for="mf-rm">Responsible RM Name <span class="req">*</span></label>
                   <select id="mf-rm" required></select>
+                  <div id="mf-rm-lock-hint" class="field-hint hidden">Locked to your RM login account.</div>
                 </div>
                 <div class="field">
                   <label for="mf-broker">Broker Company <span class="req">*</span></label>
                   <select id="mf-broker" required></select>
-                  <div class="field-hint">Select an assigned company or choose "+ Add New Broker Company"</div>
+                  <div class="field-hint">Select one of your assigned companies or choose "+ Add New Broker Company"</div>
                 </div>
               </div>
 
-              <!-- Inline New Broker Fields (shown when "+ Add New Broker Company" selected) -->
               <div id="mf-new-broker-box" class="inline-subbox hidden">
                 <div class="subbox-title">New Broker Company Registration</div>
                 <div class="form-row-3">
@@ -302,13 +363,12 @@
                 </div>
               </div>
 
-              <!-- Live Broker Progress Preview -->
               <div id="mf-broker-status-preview" class="broker-progress-strip hidden"></div>
             </div>
 
             <div class="form-card">
               <div class="form-section-title">2. Select Milestone Achieved (A–F) <span class="req">*</span></div>
-              <p class="field-hint mb-12">Click the milestone completed. Green checkmarks show milestones already recorded for this broker company (you can still add another session/attendance to an existing milestone).</p>
+              <p class="field-hint mb-12">Click the milestone completed. Green checkmarks show milestones already recorded for this broker company.</p>
               <div id="mf-milestone-selector" class="milestone-selector-grid"></div>
               <input type="hidden" id="mf-milestone-code" required />
             </div>
@@ -331,7 +391,6 @@
                 </div>
               </div>
 
-              <!-- Supporting Attendee Register -->
               <div class="attendee-register-box">
                 <div class="attendee-box-header">
                   <div>
@@ -361,7 +420,7 @@
             </div>
           </form>
 
-          <!-- FORM TAB 2: DAILY RM REPORTING FORMAT (SECTION 5) -->
+          <!-- FORM TAB 2: DAILY RM REPORTING FORMAT -->
           <form id="daily-report-form" class="form-panel" novalidate>
             <div class="form-card">
               <div class="form-section-title">Daily RM End-of-Day Report</div>
@@ -377,7 +436,7 @@
               </div>
               <div class="info-callout">
                 <span>💡</span>
-                <div>Today's milestone counts and pending follow-ups are automatically pre-filled from your logged entries for this RM &amp; date. Review or adjust before submitting.</div>
+                <div>Today's milestone counts and pending follow-ups are automatically pre-filled from your logged entries for this date. Review or adjust before submitting.</div>
               </div>
 
               <div class="table-wrap mt-12">
@@ -408,7 +467,7 @@
               <div class="attendee-box-header">
                 <div>
                   <div class="form-section-title" style="margin:0;">Pending Broker Follow-ups</div>
-                  <div class="field-hint">Auto-populated with this RM's pending brokers. Update next planned training/visit dates.</div>
+                  <div class="field-hint">Auto-populated with pending brokers. Update next planned training/visit dates.</div>
                 </div>
                 <button type="button" id="dr-add-followup-btn" class="btn btn-outline btn-xs">+ Add Row</button>
               </div>
@@ -430,7 +489,7 @@
               <div class="form-row-2 mt-16">
                 <div class="field">
                   <label for="dr-remarks">RM Remarks</label>
-                  <textarea id="dr-remarks" rows="2" placeholder="Summary of day's challenges, broker feedback, or support needed from VP"></textarea>
+                  <textarea id="dr-remarks" rows="2" placeholder="Summary of day's challenges, broker feedback, or support needed"></textarea>
                 </div>
                 <div class="field">
                   <label for="dr-signature">RM Signature (Full Name) <span class="req">*</span></label>
@@ -448,8 +507,8 @@
           <!-- FORM TAB 3: REGISTER ASSIGNED BROKER(S) -->
           <form id="new-broker-form" class="form-panel" novalidate>
             <div class="form-card">
-              <div class="form-section-title">Register Assigned Broker Company (Master Database)</div>
-              <p class="field-hint mb-12">Add broker companies allocated to an RM so they appear in the Master Broker Matrix and VP "Companies Assigned" denominator immediately (starting at 0/6 PENDING).</p>
+              <div class="form-section-title">Register Assigned Broker Company</div>
+              <p class="field-hint mb-12">Add broker companies allocated to your account so they appear in your Broker Matrix immediately (starting at 0/6 PENDING).</p>
               <div class="form-row-2">
                 <div class="field">
                   <label for="nb-rm">Responsible RM Name <span class="req">*</span></label>
@@ -477,7 +536,7 @@
 
             <div class="form-card">
               <div class="form-section-title">Quick Bulk Add Assigned Broker Companies</div>
-              <p class="field-hint mb-12">Paste one broker company per line (optional format: <code>Company Name, Contact Person, Mobile</code>) to assign multiple companies to an RM in seconds.</p>
+              <p class="field-hint mb-12">Paste one broker company per line (optional format: <code>Company Name, Contact Person, Mobile</code>).</p>
               <div class="field">
                 <label for="bulk-rm">Assign All To RM</label>
                 <select id="bulk-rm"></select>
@@ -492,12 +551,12 @@
         </div>
       </section>
 
-      <!-- VIEW 3: RM-WISE MASTER BROKER MATRIX (SECTION 3) -->
+      <!-- VIEW 3: MASTER BROKER MATRIX -->
       <section id="view-master-matrix" class="view">
         <div class="page-header">
           <div>
-            <h1>RM-Wise Master Broker Matrix</h1>
-            <p class="subtitle">One row per broker company mapped to its responsible RM. Click any ✗ cell to record completion, or ✓ to view evidence.</p>
+            <h1 id="matrix-page-title">RM-Wise Master Broker Matrix</h1>
+            <p class="subtitle" id="matrix-page-sub">One row per broker company mapped to its responsible RM. Click any ✗ cell to record completion, or ✓ to view evidence.</p>
           </div>
           <div class="header-actions">
             <button id="matrix-add-btn" class="btn btn-primary btn-sm">+ Log Milestone / Add Broker</button>
@@ -508,7 +567,7 @@
         <div class="card">
           <div class="filter-bar">
             <input type="search" id="matrix-search" class="text-input" placeholder="Search broker company or contact..." />
-            <select id="matrix-rm-filter" class="select-input"><option value="ALL">All RMs</option></select>
+            <select id="matrix-rm-filter" class="select-input vp-only"><option value="ALL">All RMs</option></select>
             <select id="matrix-status-filter" class="select-input">
               <option value="ALL">All Statuses</option>
               <option value="COMPLETE">Fully Trained (6/6)</option>
@@ -551,11 +610,11 @@
         </div>
       </section>
 
-      <!-- VIEW 4: ATTENDANCE MATRIX & REGISTER (SECTION 4) -->
+      <!-- VIEW 4: ATTENDANCE MATRIX & REGISTER -->
       <section id="view-attendance" class="view">
         <div class="page-header">
           <div>
-            <h1>Broker-Company Attendance Matrix &amp; Register</h1>
+            <h1 id="att-page-title">Broker-Company Attendance Matrix &amp; Register</h1>
             <p class="subtitle">Milestone-wise session attendance counts and individual supporting attendance register (name, mobile, date, evidence)</p>
           </div>
           <div class="header-actions">
@@ -577,7 +636,7 @@
         <div id="att-panel-matrix" class="card">
           <div class="filter-bar">
             <input type="search" id="att-search" class="text-input" placeholder="Search broker company..." />
-            <select id="att-rm-filter" class="select-input"><option value="ALL">All RMs</option></select>
+            <select id="att-rm-filter" class="select-input vp-only"><option value="ALL">All RMs</option></select>
           </div>
           <div class="table-wrap">
             <table class="data-table">
@@ -604,7 +663,7 @@
         <div id="att-panel-register" class="card hidden">
           <div class="filter-bar">
             <input type="search" id="reg-search" class="text-input" placeholder="Search attendee name, mobile, or broker..." />
-            <select id="reg-rm-filter" class="select-input"><option value="ALL">All RMs</option></select>
+            <select id="reg-rm-filter" class="select-input vp-only"><option value="ALL">All RMs</option></select>
             <select id="reg-ms-filter" class="select-input">
               <option value="ALL">All Milestones</option>
               <option value="A">A – Current PPT</option>
@@ -634,11 +693,11 @@
         </div>
       </section>
 
-      <!-- VIEW 5: DAILY RM REPORTS (SECTION 5) -->
+      <!-- VIEW 5: DAILY RM REPORTS -->
       <section id="view-daily-reports" class="view">
         <div class="page-header">
           <div>
-            <h1>Daily RM Reports</h1>
+            <h1 id="dr-page-title">Daily RM Reports</h1>
             <p class="subtitle">End-of-day RM activity counts, milestone completions &amp; pending broker follow-up commitments</p>
           </div>
           <div class="header-actions">
@@ -649,7 +708,7 @@
 
         <div class="card">
           <div class="filter-bar">
-            <select id="dr-list-rm-filter" class="select-input"><option value="ALL">All RMs</option></select>
+            <select id="dr-list-rm-filter" class="select-input vp-only"><option value="ALL">All RMs</option></select>
             <input type="date" id="dr-list-date-filter" class="select-input" title="Filter by date" />
             <button id="dr-list-clear-filter" class="btn btn-ghost btn-sm">Clear Filters</button>
           </div>
@@ -679,54 +738,76 @@
         </div>
       </section>
 
-      <!-- VIEW 6: TEAM & FREE CLOUD SYNC SETUP -->
-      <section id="view-settings" class="view">
+      <!-- VIEW 6: TEAM, USER LOGINS & SYNC SETUP (VP ONLY) -->
+      <section id="view-settings" class="view vp-only">
         <div class="page-header">
           <div>
-            <h1>Team Setup, Exports &amp; Free Cloud Sharing</h1>
-            <p class="subtitle">Configure your RM roster, share direct form links, export Excel workbooks, or connect free cloud sync</p>
+            <h1>Team Logins, Access Control &amp; Sync Setup</h1>
+            <p class="subtitle">Manage dedicated RM user logins, update VP credentials, share separate RM/VP links &amp; export workbooks</p>
           </div>
         </div>
 
         <div class="settings-grid">
-          <!-- Manage RMs -->
+          <!-- Dedicated RM User Accounts Manager -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>Manage RM Roster</h3>
-                <p class="card-sub">Keep RM names standardized for accurate VP reporting</p>
+                <h3>Dedicated RM User Logins</h3>
+                <p class="card-sub">Each RM logs in with their own credentials and can ONLY see &amp; submit their own brokers</p>
               </div>
             </div>
-            <div class="inline-add-row">
-              <input type="text" id="new-rm-input" class="text-input" placeholder="Enter RM full name (e.g., Amit Kapoor)" />
-              <button id="add-rm-btn" class="btn btn-primary btn-sm">+ Add RM</button>
-            </div>
-            <div id="rm-roster-list" class="roster-list"></div>
+            <form id="add-rm-account-form" class="user-create-box">
+              <div class="form-row-3">
+                <div class="field">
+                  <label for="new-rm-name">RM Display Name <span class="req">*</span></label>
+                  <input type="text" id="new-rm-name" placeholder="e.g., Amit Kapoor" required />
+                </div>
+                <div class="field">
+                  <label for="new-rm-username">Login Username <span class="req">*</span></label>
+                  <input type="text" id="new-rm-username" placeholder="e.g., amit" required />
+                </div>
+                <div class="field">
+                  <label for="new-rm-password">Password <span class="req">*</span></label>
+                  <input type="text" id="new-rm-password" placeholder="e.g., amit@123" required />
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">+ Create RM Login Account</button>
+            </form>
+            <div id="rm-accounts-list" class="roster-list"></div>
           </div>
 
-          <!-- Share Links & Access -->
+          <!-- Separate Portal Share Links & VP Credentials -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>Share With Your Team</h3>
-                <p class="card-sub">Send the clean RM Submission Form link (Google Form style) to your team</p>
+                <h3>Two Dedicated Portal Links</h3>
+                <p class="card-sub">Share the RM Portal link with your team; keep the VP Portal link for management</p>
               </div>
             </div>
             <div class="share-box">
-              <label>RM Submission Form URL</label>
+              <label>👤 Dedicated RM Portal Login Link (Share on WhatsApp with RMs)</label>
               <div class="copy-row">
-                <input type="text" id="share-form-url" readonly class="text-input" />
-                <button id="copy-share-url-btn" class="btn btn-primary btn-sm">Copy</button>
+                <input type="text" id="share-rm-portal-url" readonly class="text-input" />
+                <button id="copy-rm-portal-btn" class="btn btn-primary btn-sm">Copy</button>
               </div>
-              <div class="field-hint mt-6">RMs opening this link land directly on the clean submission form without VP clutter.</div>
+              <div class="field-hint mt-6">Opens directly on the RM-only login screen with zero VP dashboard access.</div>
             </div>
             <div class="share-box mt-16">
-              <label>Optional VP Dashboard PIN (Leave blank for open access)</label>
+              <label>📊 Dedicated VP Sales Portal Login Link (Management Only)</label>
               <div class="copy-row">
-                <input type="password" id="vp-pin-input" class="text-input" placeholder="e.g., 1234 (optional)" maxlength="12" />
-                <button id="save-vp-pin-btn" class="btn btn-outline btn-sm">Save PIN</button>
+                <input type="text" id="share-vp-portal-url" readonly class="text-input" />
+                <button id="copy-vp-portal-btn" class="btn btn-outline btn-sm">Copy</button>
               </div>
-              <div class="field-hint mt-6">If set, clicking "Open VP Dashboard" from the RM Form asks for this PIN.</div>
+            </div>
+
+            <hr class="divider mt-16" />
+            <div class="share-box mt-12">
+              <label><strong>Change VP Sales Login Password</strong></label>
+              <div class="form-row-2 mt-6">
+                <input type="text" id="vp-new-username" class="text-input" placeholder="VP Username (e.g., vp)" />
+                <input type="password" id="vp-new-password" class="text-input" placeholder="New VP Password (min 4 chars)" />
+              </div>
+              <button id="save-vp-creds-btn" class="btn btn-outline btn-sm mt-6">Update VP Credentials</button>
             </div>
           </div>
 
@@ -747,7 +828,7 @@
               </label>
               <hr class="divider" />
               <button id="settings-load-sample" class="btn btn-outline">🧪 Load Demo Sample Data</button>
-              <button id="settings-clear-all" class="btn btn-danger-outline">🗑️ Clear All Data (Start Fresh)</button>
+              <button id="settings-clear-all" class="btn btn-danger-outline">🗑️ Clear All Broker Data (Start Fresh)</button>
             </div>
           </div>
 
@@ -755,27 +836,18 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>Free Live Team Sync Status</h3>
-                <p class="card-sub">How everyone's submissions stay in sync for $0</p>
+                <h3>Free Real-Time Team Sync Status</h3>
+                <p class="card-sub">How RM submissions sync instantly to the VP Dashboard for $0</p>
               </div>
             </div>
             <div id="sync-detail-box" class="sync-detail-box"></div>
-
-            <div class="mt-16">
-              <label for="gas-url-input"><strong>Optional:</strong> Free Google Sheets Sync Webhook URL</label>
-              <div class="copy-row mt-6">
-                <input type="url" id="gas-url-input" class="text-input" placeholder="https://script.google.com/macros/s/.../exec" />
-                <button id="save-gas-url-btn" class="btn btn-outline btn-sm">Connect</button>
-              </div>
-              <div class="field-hint mt-6">If hosted on Netlify or local Python server, team sync already works automatically! You only need this if hosting as a static file without a backend.</div>
-            </div>
           </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- Universal Modal (Broker Details / RM VP Report / Reassign RM / Daily Report View / Quick Milestone) -->
+  <!-- Universal Modal -->
   <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
     <div class="modal-card" id="modal-card">
       <div class="modal-header">
@@ -790,9 +862,9 @@
   <!-- Toast Notification -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./data.js"></script>
-  <script src="./charts.js"></script>
-  <script src="./export.js"></script>
-  <script src="./app.js"></script>
+  <script src="./data.js?v=2"></script>
+  <script src="./charts.js?v=2"></script>
+  <script src="./export.js?v=2"></script>
+  <script src="./app.js?v=2"></script>
 </body>
 </html>

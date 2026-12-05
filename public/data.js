@@ -1,5 +1,6 @@
 /* =========================================================
-   Broker Training & Project Familiarisation Tracker — Data & Rules Engine
+   Broker Training & Project Familiarisation Tracker
+   Data Model, Rules Engine, Role-Based Auth & Real-Time Sync
    ========================================================= */
 
 (function (global) {
@@ -55,8 +56,91 @@
   ];
 
   const MILESTONE_CODES = MILESTONES.map((m) => m.code);
-  const STORAGE_KEY = "broker_training_tracker_v1";
-  const SETTINGS_KEY = "broker_training_tracker_settings_v1";
+  const STORAGE_KEY = "broker_training_tracker_v2";
+  const SESSION_KEY = "broker_training_tracker_session_v2";
+  const SETTINGS_KEY = "broker_training_tracker_settings_v2";
+  const PASSWORD_SALT = "bt_v1:";
+
+  /* ---------- Pure-JS SHA-256 (works on http, https & file://) ---------- */
+  function sha256(ascii) {
+    function rightRotate(value, amount) {
+      return (value >>> amount) | (value << (32 - amount));
+    }
+    const maxWord = Math.pow(2, 32);
+    let result = "";
+    const words = [];
+    const asciiBitLength = ascii.length * 8;
+
+    let hash = sha256._h || [];
+    const k = sha256._k || [];
+    let primeCounter = k.length;
+    const isComposite = {};
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+    sha256._h = hash.slice();
+    sha256._k = k;
+    hash = hash.slice(0, 8);
+
+    // UTF-8 encode
+    const utf8 = unescape(encodeURIComponent(ascii));
+    const msg = utf8 + "\x80";
+    let padded = msg;
+    while ((padded.length % 64) - 56) padded += "\x00";
+    for (let i = 0; i < padded.length; i++) {
+      const j = padded.charCodeAt(i);
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+    const bitLen = utf8.length * 8;
+    words[words.length] = (bitLen / maxWord) | 0;
+    words[words.length] = bitLen | 0;
+
+    for (let j = 0; j < words.length; ) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash.slice();
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15], w2 = w[i - 2];
+        const a = hash[0], e = hash[4];
+        const temp1 =
+          hash[7] +
+          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+          ((e & hash[5]) ^ (~e & hash[6])) +
+          k[i] +
+          (w[i] =
+            i < 16
+              ? w[i]
+              : (w[i - 16] +
+                  (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                  w[i - 7] +
+                  (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+                0);
+        const temp2 =
+          (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+          ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+
+        hash = [(temp1 + temp2) | 0].concat(hash);
+        hash[4] = (hash[4] + temp1) | 0;
+        hash.pop();
+      }
+      for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += (b < 16 ? "0" : "") + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  function hashPassword(password) {
+    return sha256(PASSWORD_SALT + String(password || ""));
+  }
 
   function uid(prefix) {
     return (prefix || "id") + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
@@ -68,6 +152,15 @@
     const m = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
+  }
+
+  function createDefaultUsers() {
+    return [
+      { id: "usr_vp", role: "vp", username: "vp", displayName: "VP Sales", rmName: "", passwordHash: hashPassword("vp@2026"), active: true },
+      { id: "usr_rm1", role: "rm", username: "rm1", displayName: "RM 1", rmName: "RM 1", passwordHash: hashPassword("rm1@123"), active: true },
+      { id: "usr_rm2", role: "rm", username: "rm2", displayName: "RM 2", rmName: "RM 2", passwordHash: hashPassword("rm2@123"), active: true },
+      { id: "usr_rm3", role: "rm", username: "rm3", displayName: "RM 3", rmName: "RM 3", passwordHash: hashPassword("rm3@123"), active: true }
+    ];
   }
 
   function emptyMilestones() {
@@ -116,7 +209,7 @@
     };
   }
 
-  function createSampleState() {
+  function createSampleState(existingUsers) {
     const d = (offsetDays) => {
       const dt = new Date();
       dt.setDate(dt.getDate() - offsetDays);
@@ -130,10 +223,7 @@
         count,
         evidence,
         remarks: remarks || "",
-        attendees: (attendees || []).map((a) => ({
-          name: a[0],
-          mobile: a[1]
-        }))
+        attendees: (attendees || []).map((a) => ({ name: a[0], mobile: a[1] }))
       };
     }
 
@@ -152,11 +242,7 @@
         };
       });
       return normalizeBroker({
-        id,
-        rmName,
-        companyName,
-        contactPerson,
-        contactDetails,
+        id, rmName, companyName, contactPerson, contactDetails,
         nextFollowUpDate: nextFollowUpDate || "",
         remarks: remarks || "",
         milestones: ms
@@ -164,7 +250,6 @@
     }
 
     const brokers = [
-      // Exact sample row 1 from spec: RM 1 | ABC Realty | 6/6 Complete | Attendees: 5,5,4,3,3,3 = 23
       mkBroker("brk_abc", "RM 1", "ABC Realty", "Rohan Malhotra", "9811045210", {
         A: { date: d(10), count: 5, evidence: "Signed Attendance Sheet #A-101", attendees: [["Rohan Malhotra", "9811045210"], ["Neha Jain", "9811045211"], ["Karan Verma", "9811045212"]] },
         B: { date: d(9), count: 5, evidence: "Signed Attendance Sheet #B-104", attendees: [["Rohan Malhotra", "9811045210"], ["Neha Jain", "9811045211"], ["Deepak Saini", "9811045213"]] },
@@ -174,14 +259,12 @@
         F: { date: d(1), count: 3, evidence: "Sec 150 Office Visit Log #F-19", attendees: [["Rohan Malhotra", "9811045210"], ["Neha Jain", "9811045211"]] }
       }, "", "All 6 milestones verified & signed"),
 
-      // Exact sample row 2 from spec: RM 1 | XYZ Estate | 3/6 Pending | Attendees: 3,3,2,0,0,0 = 8
       mkBroker("brk_xyz", "RM 1", "XYZ Estate", "Suresh Gupta", "9871234001", {
         A: { date: d(8), count: 3, evidence: "Attendance Sheet #A-108", attendees: [["Suresh Gupta", "9871234001"], ["Pooja Mehta", "9871234002"]] },
         B: { date: d(6), count: 3, evidence: "Attendance Sheet #B-112", attendees: [["Suresh Gupta", "9871234001"], ["Amit Tyagi", "9871234003"]] },
         C: { date: d(4), count: 2, evidence: "Post-RERA Sheet #C-118", attendees: [["Suresh Gupta", "9871234001"], ["Pooja Mehta", "9871234002"]] }
       }, d(-2), "Site visits D, E, F scheduled this week"),
 
-      // Additional RM 1 broker (5/6 - close to completion)
       mkBroker("brk_crest", "RM 1", "Crestline Homes", "Ankit Sharma", "9818877601", {
         A: { date: d(9), count: 4, evidence: "Attendance Sheet #A-105", attendees: [["Ankit Sharma", "9818877601"], ["Meera Nair", "9818877602"]] },
         B: { date: d(8), count: 4, evidence: "Attendance Sheet #B-107", attendees: [["Ankit Sharma", "9818877601"]] },
@@ -190,14 +273,12 @@
         E: { date: d(2), count: 3, evidence: "Sec 129 Visit Log #E-35", attendees: [["Ankit Sharma", "9818877601"], ["Meera Nair", "9818877602"]] }
       }, d(-1), "Only Sector 150 visit (F) remaining"),
 
-      // Exact sample row 3 from spec: RM 2 | Prime Realty | 3/6 Pending | Attendees: 4,4,0,0,4,0 = 12
       mkBroker("brk_prime", "RM 2", "Prime Realty", "Vikram Kapoor", "9910022301", {
         A: { date: d(7), count: 4, evidence: "Attendance Sheet #A-201", attendees: [["Vikram Kapoor", "9910022301"], ["Ritika Arora", "9910022302"]] },
         B: { date: d(5), count: 4, evidence: "Attendance Sheet #B-205", attendees: [["Vikram Kapoor", "9910022301"], ["Ritika Arora", "9910022302"]] },
         E: { date: d(2), count: 4, evidence: "Sec 129 Experience Centre Log #E-40", attendees: [["Vikram Kapoor", "9910022301"], ["Sahil Khanna", "9910022303"]] }
       }, d(-1), "Post-RERA PPT & Islands visit pending"),
 
-      // Additional RM 2 broker (6/6 Complete)
       mkBroker("brk_urban", "RM 2", "Urban Edge Advisors", "Priya Deshmukh", "9820111200", {
         A: { date: d(12), count: 6, evidence: "Attendance Sheet #A-190", attendees: [["Priya Deshmukh", "9820111200"], ["Nikhil Rao", "9820111201"]] },
         B: { date: d(11), count: 5, evidence: "Attendance Sheet #B-194", attendees: [["Priya Deshmukh", "9820111200"]] },
@@ -207,7 +288,6 @@
         F: { date: d(2), count: 3, evidence: "Sec 150 Log #F-14", attendees: [["Priya Deshmukh", "9820111200"]] }
       }, "", "Fully Trained & certified"),
 
-      // Additional RM 2 broker (6/6 Complete)
       mkBroker("brk_zenith", "RM 2", "Zenith Spaces", "Manish Tiwari", "9810998800", {
         A: { date: d(11), count: 3, evidence: "Attendance Sheet #A-195", attendees: [["Manish Tiwari", "9810998800"]] },
         B: { date: d(10), count: 3, evidence: "Attendance Sheet #B-198", attendees: [["Manish Tiwari", "9810998800"]] },
@@ -217,7 +297,6 @@
         F: { date: d(1), count: 2, evidence: "Sec 150 Visit Log #F-21", attendees: [["Manish Tiwari", "9810998800"]] }
       }, "", "All milestones completed"),
 
-      // RM 3 broker 1 (6/6 Complete)
       mkBroker("brk_aura", "RM 3", "Aura Property Consultants", "Kavita Bansal", "9999112233", {
         A: { date: d(10), count: 4, evidence: "Attendance Sheet #A-301", attendees: [["Kavita Bansal", "9999112233"], ["Tarun Joshi", "9999112234"]] },
         B: { date: d(8), count: 4, evidence: "Attendance Sheet #B-304", attendees: [["Kavita Bansal", "9999112233"]] },
@@ -227,13 +306,11 @@
         F: { date: d(0), count: 2, evidence: "Sec 150 Visit Log #F-25", attendees: [["Kavita Bansal", "9999112233"], ["Tarun Joshi", "9999112234"]] }
       }, "", "Completed F today"),
 
-      // RM 3 broker 2 (2/6 Pending)
       mkBroker("brk_metro", "RM 3", "Metro Square Realty", "Rajiv Nanda", "9811223344", {
         A: { date: d(5), count: 3, evidence: "Attendance Sheet #A-310", attendees: [["Rajiv Nanda", "9811223344"]] },
         B: { date: d(3), count: 2, evidence: "Attendance Sheet #B-315", attendees: [["Rajiv Nanda", "9811223344"]] }
       }, d(-2), "Post-RERA session scheduled"),
 
-      // RM 3 broker 3 (0/6 Not started yet - assigned)
       mkBroker("brk_pinnacle", "RM 3", "Pinnacle Estates", "Alok Singh", "9811556677", {}, d(-3), "Initial orientation call completed; Training 1 scheduled")
     ];
 
@@ -274,22 +351,66 @@
       }
     ];
 
+    const users = Array.isArray(existingUsers) && existingUsers.length ? existingUsers : createDefaultUsers();
+    const rms = Array.from(new Set(users.filter((u) => u.role === "rm").map((u) => u.rmName).concat(["RM 1", "RM 2", "RM 3"])));
+
     return {
       isSample: true,
-      rms: ["RM 1", "RM 2", "RM 3"],
+      users,
+      rms,
       brokers,
       dailyReports,
       updatedAt: new Date().toISOString()
     };
   }
 
-  function createEmptyState(keepRms) {
+  function createEmptyState(keepRms, keepUsers) {
+    const users = Array.isArray(keepUsers) && keepUsers.length ? keepUsers : createDefaultUsers();
+    const rms = Array.isArray(keepRms) && keepRms.length
+      ? keepRms
+      : users.filter((u) => u.role === "rm").map((u) => u.rmName);
     return {
       isSample: false,
-      rms: Array.isArray(keepRms) && keepRms.length ? keepRms : ["RM 1", "RM 2", "RM 3"],
+      users,
+      rms,
       brokers: [],
       dailyReports: [],
       updatedAt: new Date().toISOString()
+    };
+  }
+
+  function stripSecrets(users) {
+    return (users || []).map((u) => ({
+      id: u.id,
+      role: u.role,
+      username: u.username,
+      displayName: u.displayName,
+      rmName: u.rmName || "",
+      active: u.active !== false
+    }));
+  }
+
+  function scopeStateForUser(fullState, user) {
+    if (!fullState || !user) return null;
+    if (user.role === "vp") {
+      return {
+        isSample: Boolean(fullState.isSample),
+        rms: fullState.rms || [],
+        users: stripSecrets(fullState.users),
+        brokers: (fullState.brokers || []).map(normalizeBroker),
+        dailyReports: fullState.dailyReports || [],
+        updatedAt: fullState.updatedAt || new Date().toISOString()
+      };
+    }
+    // Strictly isolate RM to ONLY their own brokers & daily reports
+    const rmName = user.rmName;
+    return {
+      isSample: false,
+      rms: [rmName],
+      users: [],
+      brokers: (fullState.brokers || []).filter((b) => b.rmName === rmName).map(normalizeBroker),
+      dailyReports: (fullState.dailyReports || []).filter((d) => d.rmName === rmName),
+      updatedAt: fullState.updatedAt || new Date().toISOString()
     };
   }
 
@@ -302,11 +423,8 @@
 
     MILESTONE_CODES.forEach((code) => {
       const m = broker.milestones && broker.milestones[code];
-      if (m && m.completed) {
-        count += 1;
-      } else {
-        pendingCodes.push(code);
-      }
+      if (m && m.completed) count += 1;
+      else pendingCodes.push(code);
       if (m) {
         totalAttendance += Number(m.attendeeCount) || 0;
         (m.sessions || []).forEach((s) => {
@@ -393,7 +511,6 @@
 
     const completionPct = totalAssigned > 0 ? Math.round((fullyTrained / totalAssigned) * 100) : 0;
 
-    // Build RM list (union of configured RMs + any RMs present in broker records)
     const rmSet = new Set(state.rms || []);
     allBrokers.forEach((b) => { if (b.rmName) rmSet.add(b.rmName); });
     const rmNames = Array.from(rmSet).filter((name) => !rmFilter || rmFilter === "ALL" || name === rmFilter);
@@ -422,7 +539,6 @@
 
       const pct = assigned > 0 ? Math.round((rmFullyTrained / assigned) * 100) : 0;
       const maxSlots = assigned * 6;
-      const categoriesActive = MILESTONE_CODES.filter((c) => cats[c] > 0).length;
 
       return {
         rmName,
@@ -431,7 +547,6 @@
         cats,
         totalMilestonesDone,
         maxSlots,
-        categoriesActive,
         fullyTrained: rmFullyTrained,
         pending: rmPending,
         completionPct: pct,
@@ -451,158 +566,244 @@
     };
   }
 
-  /* ---------- Storage & Cloud Sync Adapter ---------- */
+  /* ---------- Role-Aware Storage & Cloud Sync Engine ---------- */
   const TrackerStore = {
-    mode: "local", // "api" | "gas" | "local"
-    state: null,
-    settings: {
-      vpPin: "",
-      gasUrl: "",
-      bannerDismissed: false
-    },
+    mode: "local", // "api" | "local"
+    session: null, // { token, user: { id, role, username, displayName, rmName } }
+    state: null,   // Scoped state for logged-in user
+    settings: { bannerDismissed: false },
 
     loadSettings() {
       try {
         const raw = localStorage.getItem(SETTINGS_KEY);
-        if (raw) {
-          this.settings = Object.assign(this.settings, JSON.parse(raw));
-        }
+        if (raw) this.settings = Object.assign(this.settings, JSON.parse(raw));
       } catch (e) { /* ignore */ }
       return this.settings;
     },
 
     saveSettings(patch) {
       this.settings = Object.assign(this.settings, patch);
-      try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
-      } catch (e) { /* ignore */ }
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch (e) { /* ignore */ }
     },
 
-    saveLocalCache(state) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch (e) { /* ignore */ }
-    },
-
-    loadLocalCache() {
+    loadFullLocalDb() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          return this.sanitizeState(parsed);
+          if (!Array.isArray(parsed.users) || parsed.users.length === 0) {
+            parsed.users = createDefaultUsers();
+          }
+          parsed.brokers = Array.isArray(parsed.brokers) ? parsed.brokers.map(normalizeBroker) : [];
+          parsed.dailyReports = Array.isArray(parsed.dailyReports) ? parsed.dailyReports : [];
+          parsed.rms = Array.isArray(parsed.rms) && parsed.rms.length ? parsed.rms : ["RM 1", "RM 2", "RM 3"];
+          return parsed;
         }
       } catch (e) { /* ignore */ }
-      return null;
+      const fresh = createSampleState();
+      this.saveFullLocalDb(fresh);
+      return fresh;
     },
 
-    sanitizeState(data) {
-      if (!data || typeof data !== "object") return createSampleState();
-      const brokers = Array.isArray(data.brokers) ? data.brokers.map(normalizeBroker) : [];
-      const dailyReports = Array.isArray(data.dailyReports) ? data.dailyReports : [];
-      const rms = Array.isArray(data.rms) && data.rms.length ? data.rms : ["RM 1", "RM 2", "RM 3"];
-      return {
-        isSample: Boolean(data.isSample),
-        rms,
-        brokers,
-        dailyReports,
-        updatedAt: data.updatedAt || new Date().toISOString()
-      };
+    saveFullLocalDb(db) {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)); } catch (e) { /* ignore */ }
     },
 
-    async init() {
+    saveSession(session) {
+      this.session = session;
+      try {
+        if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+        else sessionStorage.removeItem(SESSION_KEY);
+      } catch (e) { /* ignore */ }
+    },
+
+    loadSavedSession() {
+      try {
+        const raw = sessionStorage.getItem(SESSION_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        return null;
+      }
+    },
+
+    async probeBackend() {
       this.loadSettings();
-
-      // 1. Try native /api/tracker (works on Netlify Functions & local Python server)
       if (window.location.protocol === "http:" || window.location.protocol === "https:") {
         try {
           const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 2200);
-          const res = await fetch("/api/tracker", {
-            method: "GET",
+          const timer = setTimeout(() => ctrl.abort(), 2500);
+          const res = await fetch("/api/tracker?ping=1", {
             headers: { Accept: "application/json" },
             signal: ctrl.signal
           });
           clearTimeout(timer);
           if (res.ok) {
             const payload = await res.json();
-            this.mode = "api";
-            if (payload && payload.initialized) {
-              this.state = this.sanitizeState(payload.state);
-            } else {
-              // First-ever load on fresh server: seed sample state once
-              this.state = createSampleState();
-              await this.dispatch("REPLACE_ALL", { state: this.state });
+            if (payload && payload.ok) {
+              this.mode = "api";
+              return true;
             }
-            this.saveLocalCache(this.state);
-            return this.state;
           }
-        } catch (e) {
-          // No /api/tracker available, fall through
-        }
+        } catch (e) { /* fall back to local */ }
       }
-
-      // 2. Try Google Apps Script URL if configured
-      if (this.settings.gasUrl) {
-        try {
-          const res = await fetch(this.settings.gasUrl);
-          if (res.ok) {
-            const payload = await res.json();
-            this.mode = "gas";
-            this.state = this.sanitizeState(payload);
-            this.saveLocalCache(this.state);
-            return this.state;
-          }
-        } catch (e) {
-          // Fall back to local cache
-        }
-      }
-
-      // 3. Fallback to Local Browser Storage
       this.mode = "local";
-      const cached = this.loadLocalCache();
-      if (cached) {
-        this.state = cached;
-      } else {
-        this.state = createSampleState();
-        this.saveLocalCache(this.state);
+      this.loadFullLocalDb();
+      return false;
+    },
+
+    async restoreSession() {
+      const saved = this.loadSavedSession();
+      if (!saved || !saved.user) return false;
+      this.session = saved;
+
+      if (this.mode === "api") {
+        try {
+          const res = await fetch("/api/tracker", {
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${saved.token}`
+            }
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.ok && data.state) {
+              this.session.user = data.user || saved.user;
+              this.saveSession(this.session);
+              this.state = data.state;
+              return true;
+            }
+          }
+        } catch (e) { /* fall through */ }
+        this.logout();
+        return false;
       }
-      return this.state;
+
+      // Local mode verification
+      const db = this.loadFullLocalDb();
+      const match = db.users.find((u) => u.id === saved.user.id && u.active !== false);
+      if (!match) {
+        this.logout();
+        return false;
+      }
+      this.session = { token: "local", user: stripSecrets([match])[0] };
+      this.state = scopeStateForUser(db, this.session.user);
+      return true;
+    },
+
+    async login(portalRole, username, password) {
+      const uname = (username || "").trim().toLowerCase();
+      const pw = String(password || "");
+      if (!uname || !pw) return { ok: false, error: "Please enter both username and password." };
+
+      if (this.mode === "api") {
+        try {
+          const res = await fetch("/api/tracker", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              type: "LOGIN",
+              payload: { portalRole, username: uname, password: pw }
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            return { ok: false, error: data.error || "Invalid username or password." };
+          }
+          this.saveSession({ token: data.token, user: data.user });
+          this.state = data.state;
+          return { ok: true, user: data.user };
+        } catch (e) {
+          return { ok: false, error: "Unable to reach server. Please try again." };
+        }
+      }
+
+      // Local mode auth
+      const db = this.loadFullLocalDb();
+      const user = db.users.find((u) => u.username.toLowerCase() === uname);
+      if (!user || user.active === false) {
+        return { ok: false, error: "Account not found or disabled." };
+      }
+      if (user.role !== portalRole) {
+        return {
+          ok: false,
+          error: portalRole === "vp"
+            ? "Access denied: This account is an RM account, not a VP Sales account."
+            : "Please use the VP Sales Login tab for VP accounts."
+        };
+      }
+      if (user.passwordHash !== hashPassword(pw)) {
+        return { ok: false, error: "Incorrect password. Please try again." };
+      }
+
+      const safeUser = stripSecrets([user])[0];
+      this.saveSession({ token: "local", user: safeUser });
+      this.state = scopeStateForUser(db, safeUser);
+      return { ok: true, user: safeUser };
+    },
+
+    logout() {
+      this.saveSession(null);
+      this.state = null;
     },
 
     async refresh() {
+      if (!this.session) return null;
       if (this.mode === "api") {
-        const res = await fetch("/api/tracker", { headers: { Accept: "application/json" } });
+        const res = await fetch("/api/tracker", {
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${this.session.token}`
+          }
+        });
+        if (res.status === 401) {
+          this.logout();
+          return null;
+        }
         if (res.ok) {
-          const payload = await res.json();
-          if (payload && payload.state) {
-            this.state = this.sanitizeState(payload.state);
-            this.saveLocalCache(this.state);
+          const data = await res.json();
+          if (data && data.state) {
+            this.state = data.state;
           }
         }
-      } else if (this.mode === "gas" && this.settings.gasUrl) {
-        const res = await fetch(this.settings.gasUrl);
-        if (res.ok) {
-          const payload = await res.json();
-          this.state = this.sanitizeState(payload);
-          this.saveLocalCache(this.state);
-        }
+      } else {
+        const db = this.loadFullLocalDb();
+        this.state = scopeStateForUser(db, this.session.user);
       }
       return this.state;
     },
 
-    applyActionLocally(state, type, payload) {
-      const next = JSON.parse(JSON.stringify(state));
+    applyActionToFullDb(db, user, type, payload) {
+      const next = JSON.parse(JSON.stringify(db));
       next.updatedAt = new Date().toISOString();
+      const isVP = user.role === "vp";
+      const isRM = user.role === "rm";
+
+      // Strict role guard
+      const vpOnlyActions = [
+        "REPLACE_ALL", "REASSIGN_BROKER", "DELETE_BROKER", "UPDATE_RMS",
+        "MERGE_IMPORT", "CREATE_RM_USER", "UPDATE_RM_PASSWORD",
+        "TOGGLE_USER_ACTIVE", "DELETE_RM_USER", "UPDATE_VP_CREDENTIALS"
+      ];
+      if (vpOnlyActions.includes(type) && !isVP) {
+        throw new Error("Permission denied: VP access required.");
+      }
 
       if (type === "REPLACE_ALL") {
-        return this.sanitizeState(payload.state);
+        const incoming = payload.state || {};
+        incoming.users = next.users; // Always preserve user logins!
+        return incoming;
       }
 
       if (type === "UPSERT_BROKER") {
         const b = normalizeBroker(payload.broker);
+        if (isRM) b.rmName = user.rmName; // Force RM ownership
         const idx = next.brokers.findIndex((x) => x.id === b.id);
-        if (idx >= 0) next.brokers[idx] = b;
-        else next.brokers.push(b);
+        if (idx >= 0) {
+          if (isRM && next.brokers[idx].rmName !== user.rmName) throw new Error("Cannot edit another RM's broker.");
+          next.brokers[idx] = b;
+        } else {
+          next.brokers.push(b);
+        }
         if (b.rmName && !next.rms.includes(b.rmName)) next.rms.push(b.rmName);
         next.isSample = false;
         return next;
@@ -611,6 +812,7 @@
       if (type === "BULK_ADD_BROKERS") {
         (payload.brokers || []).forEach((raw) => {
           const b = normalizeBroker(raw);
+          if (isRM) b.rmName = user.rmName;
           const dup = next.brokers.find(
             (x) => x.companyName.toLowerCase() === b.companyName.toLowerCase() && x.rmName === b.rmName
           );
@@ -624,7 +826,8 @@
       if (type === "LOG_MILESTONE") {
         const { brokerId, code, session, nextFollowUpDate, brokerRemarks } = payload;
         const broker = next.brokers.find((x) => x.id === brokerId);
-        if (!broker) return next;
+        if (!broker) throw new Error("Broker not found.");
+        if (isRM && broker.rmName !== user.rmName) throw new Error("Permission denied: Broker belongs to another RM.");
         const ms = broker.milestones[code] || { completed: false, date: "", attendeeCount: 0, evidence: "", remarks: "", sessions: [] };
         ms.sessions = Array.isArray(ms.sessions) ? ms.sessions : [];
         ms.sessions.push(session);
@@ -641,35 +844,10 @@
         return next;
       }
 
-      if (type === "REASSIGN_BROKER") {
-        const { brokerId, newRm, approvedBy, reason } = payload;
-        const broker = next.brokers.find((x) => x.id === brokerId);
-        if (!broker) return next;
-        const prevRm = broker.rmName;
-        broker.rmName = newRm;
-        broker.reassignmentLog = broker.reassignmentLog || [];
-        broker.reassignmentLog.push({
-          date: todayISO(),
-          from: prevRm,
-          to: newRm,
-          approvedBy,
-          reason
-        });
-        broker.updatedAt = new Date().toISOString();
-        if (newRm && !next.rms.includes(newRm)) next.rms.push(newRm);
-        next.isSample = false;
-        return next;
-      }
-
-      if (type === "DELETE_BROKER") {
-        next.brokers = next.brokers.filter((x) => x.id !== payload.brokerId);
-        return next;
-      }
-
       if (type === "SUBMIT_DAILY") {
         const report = Object.assign({ id: uid("dr"), createdAt: new Date().toISOString() }, payload.report);
+        if (isRM) report.rmName = user.rmName;
         next.dailyReports.unshift(report);
-        // Also update nextFollowUpDate on matching brokers if provided
         (report.followUps || []).forEach((fu) => {
           if (fu.brokerCompany && fu.nextDate) {
             const match = next.brokers.find(
@@ -685,42 +863,113 @@
         return next;
       }
 
-      if (type === "UPDATE_RMS") {
-        next.rms = payload.rms;
+      if (type === "REASSIGN_BROKER") {
+        const { brokerId, newRm, approvedBy, reason } = payload;
+        const broker = next.brokers.find((x) => x.id === brokerId);
+        if (!broker) return next;
+        const prevRm = broker.rmName;
+        broker.rmName = newRm;
+        broker.reassignmentLog = broker.reassignmentLog || [];
+        broker.reassignmentLog.push({ date: todayISO(), from: prevRm, to: newRm, approvedBy, reason });
+        broker.updatedAt = new Date().toISOString();
+        if (newRm && !next.rms.includes(newRm)) next.rms.push(newRm);
+        next.isSample = false;
+        return next;
+      }
+
+      if (type === "DELETE_BROKER") {
+        next.brokers = next.brokers.filter((x) => x.id !== payload.brokerId);
+        return next;
+      }
+
+      if (type === "CREATE_RM_USER") {
+        const rmName = (payload.rmName || "").trim();
+        const username = (payload.username || "").trim().toLowerCase();
+        const password = String(payload.password || "");
+        if (!rmName || !username || password.length < 4) {
+          throw new Error("RM Name, Username, and Password (min 4 chars) are required.");
+        }
+        if (next.users.some((u) => u.username.toLowerCase() === username)) {
+          throw new Error(`Username "${username}" already exists.`);
+        }
+        next.users.push({
+          id: uid("usr"),
+          role: "rm",
+          username,
+          displayName: rmName,
+          rmName,
+          passwordHash: hashPassword(password),
+          active: true
+        });
+        if (!next.rms.includes(rmName)) next.rms.push(rmName);
+        return next;
+      }
+
+      if (type === "UPDATE_RM_PASSWORD") {
+        const u = next.users.find((x) => x.id === payload.userId && x.role === "rm");
+        if (!u) throw new Error("RM user not found.");
+        if (!payload.password || String(payload.password).length < 4) throw new Error("Password must be at least 4 characters.");
+        u.passwordHash = hashPassword(payload.password);
+        return next;
+      }
+
+      if (type === "TOGGLE_USER_ACTIVE") {
+        const u = next.users.find((x) => x.id === payload.userId && x.role === "rm");
+        if (u) u.active = Boolean(payload.active);
+        return next;
+      }
+
+      if (type === "DELETE_RM_USER") {
+        const u = next.users.find((x) => x.id === payload.userId && x.role === "rm");
+        if (u) {
+          const hasBrokers = next.brokers.some((b) => b.rmName === u.rmName);
+          if (hasBrokers) throw new Error("Reassign this RM's brokers before deleting their account.");
+          next.users = next.users.filter((x) => x.id !== payload.userId);
+          next.rms = next.rms.filter((r) => r !== u.rmName);
+        }
+        return next;
+      }
+
+      if (type === "UPDATE_VP_CREDENTIALS") {
+        const vp = next.users.find((x) => x.role === "vp");
+        if (!vp) throw new Error("VP account not found.");
+        const newUname = (payload.username || vp.username).trim().toLowerCase();
+        if (newUname !== vp.username && next.users.some((x) => x.username.toLowerCase() === newUname)) {
+          throw new Error("That username is already taken.");
+        }
+        vp.username = newUname;
+        if (payload.password && String(payload.password).length >= 4) {
+          vp.passwordHash = hashPassword(payload.password);
+        }
         return next;
       }
 
       if (type === "MERGE_IMPORT") {
-        const incoming = this.sanitizeState(payload.state);
-        incoming.rms.forEach((rm) => { if (!next.rms.includes(rm)) next.rms.push(rm); });
-        incoming.brokers.forEach((inc) => {
+        const inc = payload.state || {};
+        (inc.rms || []).forEach((rm) => { if (rm && !next.rms.includes(rm)) next.rms.push(rm); });
+        (inc.brokers || []).forEach((raw) => {
+          const incB = normalizeBroker(raw);
           const existing = next.brokers.find(
-            (b) => b.id === inc.id || (b.companyName.toLowerCase() === inc.companyName.toLowerCase() && b.rmName === inc.rmName)
+            (b) => b.id === incB.id || (b.companyName.toLowerCase() === incB.companyName.toLowerCase() && b.rmName === incB.rmName)
           );
-          if (!existing) {
-            next.brokers.push(inc);
-          } else {
-            // Merge milestones: keep completed ones and newer sessions
+          if (!existing) next.brokers.push(incB);
+          else {
             MILESTONE_CODES.forEach((c) => {
-              const incMs = inc.milestones[c];
+              const incMs = incB.milestones[c];
               const curMs = existing.milestones[c];
               if (incMs && incMs.completed && (!curMs || !curMs.completed)) {
                 existing.milestones[c] = incMs;
               } else if (incMs && incMs.completed && curMs && curMs.completed) {
-                const knownIds = new Set((curMs.sessions || []).map((s) => s.id));
-                (incMs.sessions || []).forEach((s) => {
-                  if (!knownIds.has(s.id)) curMs.sessions.push(s);
-                });
+                const known = new Set((curMs.sessions || []).map((s) => s.id));
+                (incMs.sessions || []).forEach((s) => { if (!known.has(s.id)) curMs.sessions.push(s); });
                 curMs.attendeeCount = curMs.sessions.reduce((sum, s) => sum + (Number(s.count) || 0), 0);
               }
             });
-            if (inc.nextFollowUpDate) existing.nextFollowUpDate = inc.nextFollowUpDate;
+            if (incB.nextFollowUpDate) existing.nextFollowUpDate = incB.nextFollowUpDate;
           }
         });
         const existingDrIds = new Set(next.dailyReports.map((d) => d.id));
-        incoming.dailyReports.forEach((d) => {
-          if (!existingDrIds.has(d.id)) next.dailyReports.push(d);
-        });
+        (inc.dailyReports || []).forEach((d) => { if (!existingDrIds.has(d.id)) next.dailyReports.push(d); });
         next.dailyReports.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
         next.isSample = false;
         return next;
@@ -730,40 +979,37 @@
     },
 
     async dispatch(type, payload) {
-      // Optimistically apply locally first
-      this.state = this.applyActionLocally(this.state, type, payload);
-      this.saveLocalCache(this.state);
+      if (!this.session) throw new Error("Not signed in.");
 
       if (this.mode === "api") {
-        try {
-          const res = await fetch("/api/tracker", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type, payload })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data && data.state) {
-              this.state = this.sanitizeState(data.state);
-              this.saveLocalCache(this.state);
-            }
-          }
-        } catch (e) {
-          console.warn("API sync failed; retained locally:", e);
+        const res = await fetch("/api/tracker", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.session.token}`
+          },
+          body: JSON.stringify({ type, payload })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Action failed.");
         }
-      } else if (this.mode === "gas" && this.settings.gasUrl) {
-        try {
-          await fetch(this.settings.gasUrl, {
-            method: "POST",
-            mode: "no-cors",
-            headers: { "Content-Type": "text/plain" },
-            body: JSON.stringify({ type, payload, state: this.state })
-          });
-        } catch (e) {
-          console.warn("Google Sheets webhook push failed:", e);
+        if (data.state) this.state = data.state;
+        if (data.token && data.user) {
+          this.saveSession({ token: data.token, user: data.user });
         }
+        return this.state;
       }
 
+      // Local mode
+      const db = this.loadFullLocalDb();
+      const updatedDb = this.applyActionToFullDb(db, this.session.user, type, payload);
+      this.saveFullLocalDb(updatedDb);
+      if (type === "UPDATE_VP_CREDENTIALS") {
+        const vp = updatedDb.users.find((x) => x.role === "vp");
+        if (vp) this.saveSession({ token: "local", user: stripSecrets([vp])[0] });
+      }
+      this.state = scopeStateForUser(updatedDb, this.session.user);
       return this.state;
     }
   };
@@ -773,6 +1019,8 @@
     MILESTONE_CODES,
     uid,
     todayISO,
+    hashPassword,
+    createDefaultUsers,
     emptyMilestones,
     normalizeBroker,
     createSampleState,

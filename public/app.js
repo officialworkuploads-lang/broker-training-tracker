@@ -1,5 +1,6 @@
 /* =========================================================
-   Broker Training & Project Familiarisation Tracker — Main App
+   Broker Training & Project Familiarisation Tracker
+   Dual-Portal App Controller (Dedicated RM Login & VP Login)
    ========================================================= */
 
 (function () {
@@ -9,7 +10,9 @@
   const Store = TD.Store;
 
   let currentView = "vp-dashboard";
-  let isRmOnlyMode = false;
+  let activeLoginPortal = "rm"; // "rm" | "vp"
+  let lockedPortalParam = null; // "rm" | "vp" | null
+  let liveSyncTimer = null;
 
   /* ---------- Utilities ---------- */
   function $(id) { return document.getElementById(id); }
@@ -22,6 +25,10 @@
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
   }
+
+  function isVP() { return Store.session && Store.session.user && Store.session.user.role === "vp"; }
+  function isRM() { return Store.session && Store.session.user && Store.session.user.role === "rm"; }
+  function currentRmName() { return isRM() ? Store.session.user.rmName : ""; }
 
   function showToast(message, type) {
     const container = $("toast-container");
@@ -50,11 +57,10 @@
     $("modal-overlay").classList.add("hidden");
   }
 
-  function getFormShareUrl(rmName) {
+  function getPortalUrl(portal) {
     const url = new URL(window.location.href);
-    url.searchParams.set("mode", "form");
-    if (rmName) url.searchParams.set("rm", rmName);
-    else url.searchParams.delete("rm");
+    url.search = "";
+    url.searchParams.set("portal", portal);
     return url.toString();
   }
 
@@ -80,13 +86,22 @@
   }
 
   function getAllRms() {
-    const set = new Set(Store.state.rms || []);
-    (Store.state.brokers || []).forEach((b) => { if (b.rmName) set.add(b.rmName); });
+    if (isRM()) return [currentRmName()];
+    const set = new Set((Store.state && Store.state.rms) || []);
+    ((Store.state && Store.state.brokers) || []).forEach((b) => { if (b.rmName) set.add(b.rmName); });
     return Array.from(set);
   }
 
   function populateSelectWithRms(selectEl, includeAll, preserveVal) {
     if (!selectEl) return;
+    if (isRM()) {
+      const myRm = currentRmName();
+      selectEl.innerHTML = `<option value="${esc(myRm)}">${esc(myRm)}</option>`;
+      selectEl.value = myRm;
+      selectEl.disabled = true;
+      return;
+    }
+    selectEl.disabled = false;
     const prev = preserveVal !== undefined ? preserveVal : selectEl.value;
     const rms = getAllRms();
     let html = includeAll ? `<option value="ALL">All RMs</option>` : "";
@@ -101,8 +116,175 @@
     }
   }
 
-  /* ---------- Navigation & Modes ---------- */
+  /* =========================================================
+     DEDICATED DUAL-PORTAL LOGIN SCREEN
+     ========================================================= */
+  function renderAuthScreen() {
+    $("auth-screen").classList.remove("hidden");
+    $("app").classList.add("hidden");
+
+    const switcher = $("auth-portal-switcher");
+    switcher.classList.toggle("hidden", Boolean(lockedPortalParam));
+
+    document.querySelectorAll("[data-portal-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.portalTab === activeLoginPortal);
+    });
+
+    const banner = $("auth-portal-banner");
+    const badge = $("auth-portal-badge");
+    const heading = $("auth-portal-heading");
+    const desc = $("auth-portal-desc");
+    const submitBtn = $("login-submit-btn");
+    const userInp = $("login-username");
+    const demoBody = $("auth-demo-body");
+    const altLink = $("auth-portal-alt-link");
+
+    if (activeLoginPortal === "vp") {
+      banner.className = "auth-portal-banner vp-theme";
+      badge.textContent = "VP SALES — MANAGEMENT PORTAL";
+      heading.textContent = "VP Executive Login";
+      desc.textContent = "Full access to every RM's category achievements (A–F), all broker matrices, attendance registers, daily reports, Excel exports & RM account controls.";
+      submitBtn.textContent = "Sign In to VP Sales Dashboard";
+      userInp.placeholder = "e.g., vp";
+      demoBody.innerHTML = `
+        <button type="button" class="demo-cred-chip" data-fill-cred="vp|vp@2026"><strong>VP Sales:</strong> vp / vp@2026</button>
+      `;
+      altLink.innerHTML = lockedPortalParam === "vp"
+        ? `<a href="${esc(getPortalUrl("rm"))}" style="color:var(--text-muted);text-decoration:none;">RM Portal →</a>`
+        : "";
+    } else {
+      banner.className = "auth-portal-banner rm-theme";
+      badge.textContent = "DEDICATED RELATIONSHIP MANAGER PORTAL";
+      heading.textContent = "RM User Login";
+      desc.textContent = "Sign in with your personal RM credentials to submit trainings (A–F) & daily reports. Strictly isolated to your own assigned brokers — zero access to VP or other RMs.";
+      submitBtn.textContent = "Sign In to RM Portal";
+      userInp.placeholder = "e.g., rm1";
+      demoBody.innerHTML = `
+        <button type="button" class="demo-cred-chip" data-fill-cred="rm1|rm1@123"><strong>RM 1:</strong> rm1 / rm1@123</button>
+        <button type="button" class="demo-cred-chip" data-fill-cred="rm2|rm2@123"><strong>RM 2:</strong> rm2 / rm2@123</button>
+        <button type="button" class="demo-cred-chip" data-fill-cred="rm3|rm3@123"><strong>RM 3:</strong> rm3 / rm3@123</button>
+      `;
+      // Never advertise VP portal link when opened via dedicated ?portal=rm link
+      altLink.innerHTML = "";
+    }
+
+    demoBody.querySelectorAll("[data-fill-cred]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const [u, p] = chip.dataset.fillCred.split("|");
+        $("login-username").value = u;
+        $("login-password").value = p;
+        $("login-error").classList.add("hidden");
+      });
+    });
+
+    const pill = $("auth-sync-pill");
+    const txt = $("auth-sync-text");
+    if (Store.mode === "api") {
+      pill.className = "sync-pill live";
+      txt.textContent = "Real-Time Cloud Sync Ready";
+    } else {
+      pill.className = "sync-pill local";
+      txt.textContent = "Local Browser Mode";
+    }
+  }
+
+  async function handleLoginSubmit(e) {
+    e.preventDefault();
+    const errEl = $("login-error");
+    errEl.classList.add("hidden");
+    const username = $("login-username").value.trim();
+    const password = $("login-password").value;
+
+    const btn = $("login-submit-btn");
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Signing in...";
+
+    const result = await Store.login(activeLoginPortal, username, password);
+    btn.disabled = false;
+    btn.textContent = origText;
+
+    if (!result.ok) {
+      errEl.textContent = result.error || "Sign-in failed.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    $("login-password").value = "";
+    enterAuthenticatedApp();
+    showToast(`Welcome, ${result.user.displayName}!`, "success");
+  }
+
+  function enterAuthenticatedApp() {
+    const user = Store.session.user;
+    $("auth-screen").classList.add("hidden");
+    const shell = $("app");
+    shell.classList.remove("hidden", "role-rm", "role-vp");
+    shell.classList.add(user.role === "vp" ? "role-vp" : "role-rm");
+
+    // Profile badge
+    const initials = (user.displayName || user.username || "U")
+      .split(/\s+/)
+      .map((s) => s[0])
+      .join("")
+      .toUpperCase()
+      .slice(0, 2);
+    $("user-avatar-initials").textContent = initials;
+    $("user-display-name").textContent = user.displayName;
+
+    if (user.role === "vp") {
+      $("sidebar-role-subtitle").textContent = "VP Sales Portal";
+      $("user-role-tag").textContent = `VP Executive • @${user.username}`;
+      $("mobile-brand-title").textContent = "VP Sales Dashboard";
+      $("rm-scope-banner").classList.add("hidden");
+      $("nav-label-submit").textContent = "RM Submission Form";
+      $("nav-label-matrix").textContent = "Master Broker Matrix";
+      $("nav-label-attendance").textContent = "Attendance & Register";
+      $("nav-label-daily").textContent = "Daily RM Reports";
+      $("matrix-page-title").textContent = "RM-Wise Master Broker Matrix (All RMs)";
+      $("att-page-title").textContent = "Broker-Company Attendance Matrix & Register";
+      $("dr-page-title").textContent = "Daily RM Reports (All RMs)";
+      $("mf-rm-lock-hint").classList.add("hidden");
+      setView("vp-dashboard");
+    } else {
+      $("sidebar-role-subtitle").textContent = "Dedicated RM Portal";
+      $("user-role-tag").textContent = `RM Account • @${user.username}`;
+      $("mobile-brand-title").textContent = `${user.rmName} Portal`;
+      $("rm-scope-name").textContent = user.rmName;
+      $("rm-scope-banner").classList.remove("hidden");
+      $("nav-label-submit").textContent = "Submit Training / Daily";
+      $("nav-label-matrix").textContent = "My Broker Matrix";
+      $("nav-label-attendance").textContent = "My Attendance & Register";
+      $("nav-label-daily").textContent = "My Daily Reports";
+      $("matrix-page-title").textContent = `My Broker Matrix — ${user.rmName}`;
+      $("att-page-title").textContent = `My Attendance & Register — ${user.rmName}`;
+      $("dr-page-title").textContent = `My Daily Reports — ${user.rmName}`;
+      $("mf-rm-lock-hint").classList.remove("hidden");
+      setView("submit-form");
+    }
+
+    startRealtimeSync();
+  }
+
+  function handleLogout() {
+    if (liveSyncTimer) {
+      clearInterval(liveSyncTimer);
+      liveSyncTimer = null;
+    }
+    const prevRole = Store.session && Store.session.user ? Store.session.user.role : "rm";
+    Store.logout();
+    closeModal();
+    activeLoginPortal = lockedPortalParam || prevRole;
+    renderAuthScreen();
+    showToast("Signed out cleanly.", "success");
+  }
+
+  /* ---------- Navigation & Role Guard ---------- */
   function setView(viewName) {
+    // Hard guard: RMs can NEVER navigate to VP-only views
+    if (isRM() && (viewName === "vp-dashboard" || viewName === "settings")) {
+      viewName = "submit-form";
+    }
     currentView = viewName;
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     const target = $("view-" + viewName);
@@ -115,57 +297,24 @@
     renderCurrentView();
   }
 
-  function setRmOnlyMode(enabled, preselectRm) {
-    isRmOnlyMode = enabled;
-    const shell = $("app");
-    if (enabled) {
-      shell.classList.add("rm-only-mode");
-      $("rm-only-header").classList.remove("hidden");
-      setView("submit-form");
-      if (preselectRm && getAllRms().includes(preselectRm)) {
-        $("mf-rm").value = preselectRm;
-        $("dr-rm").value = preselectRm;
-        $("nb-rm").value = preselectRm;
-        refreshMilestoneFormBrokers();
-        autofillDailyReport();
-      }
-    } else {
-      shell.classList.remove("rm-only-mode");
-      $("rm-only-header").classList.add("hidden");
-      setView("vp-dashboard");
-    }
-  }
-
   function updateSyncStatusUI() {
     const pill = $("sync-status-pill");
     const txt = $("sync-status-text");
-    const rmBadge = $("rm-sync-badge");
-    const rmTxt = rmBadge ? rmBadge.querySelector(".rm-sync-text") : null;
     const detail = $("sync-detail-box");
 
     let label = "Local Browser Mode";
     let cls = "local";
     let detailHtml = `
-      <strong>Mode: Local Browser Storage (Free &amp; Instant)</strong><br/>
-      Your data is saved safely in this browser. To sync live across multiple RMs' phones and the VP's laptop for <strong>$0/month</strong>:<br/>
-      1. <strong>Office Wi-Fi:</strong> Run <code>python3 server.py</code> in this folder and share your local IP link.<br/>
-      2. <strong>Internet (Free Forever):</strong> Deploy this folder to <strong>Netlify</strong> (built-in <code>netlify/functions/tracker.mjs</code> syncs automatically!).<br/>
-      3. <strong>Or</strong> use JSON Export/Import Merge on the left, or paste a free Google Sheets Webhook URL below.
+      <strong>Mode: Local Browser Storage (Offline)</strong><br/>
+      Running locally without a cloud database. Deploy to <strong>Vercel</strong> (with free Vercel Blob storage) or <strong>Netlify</strong> (with Netlify Blobs), or run <code>python3 server.py</code> to enable real-time multi-device team sync for <strong>$0/month</strong>.
     `;
 
     if (Store.mode === "api") {
-      label = "Live Team Sync Active";
+      label = "Live Real-Time Sync";
       cls = "live";
       detailHtml = `
-        <strong style="color:var(--success);">✓ Live Team Sync Active (Server / Cloud Connected)</strong><br/>
-        All RM form submissions, attendance entries, and daily reports sync automatically in real time to <code>/api/tracker</code>. Share the RM Form URL with your entire team — everyone sees up-to-date data immediately.
-      `;
-    } else if (Store.mode === "gas") {
-      label = "Google Sheets Sync";
-      cls = "live";
-      detailHtml = `
-        <strong style="color:var(--success);">✓ Connected to Google Sheets Sync Webhook</strong><br/>
-        Submissions are synced with your configured Google Apps Script endpoint.
+        <strong style="color:var(--success);">✓ Live Real-Time Team Sync Active</strong><br/>
+        All RM submissions sync automatically every 8 seconds to the VP Sales Dashboard via <code>/api/tracker</code>. Role isolation is enforced on the server — RMs only ever receive their own broker records.
       `;
     }
 
@@ -173,14 +322,9 @@
       pill.className = "sync-pill " + cls;
       txt.textContent = label;
     }
-    if (rmBadge && rmTxt) {
-      rmBadge.className = "sync-pill " + cls;
-      rmTxt.textContent = label;
-    }
     if (detail) detail.innerHTML = detailHtml;
 
-    // Sample banner visibility
-    const showSample = Store.state.isSample && !Store.settings.bannerDismissed && !isRmOnlyMode;
+    const showSample = isVP() && Store.state && Store.state.isSample && !Store.settings.bannerDismissed;
     $("sample-banner").classList.toggle("hidden", !showSample);
   }
 
@@ -198,26 +342,27 @@
   }
 
   function renderCurrentView() {
+    if (!Store.session || !Store.state) return;
     updateSyncStatusUI();
     renderAllDropdowns();
-    if (currentView === "vp-dashboard") renderVPDashboard();
+    if (currentView === "vp-dashboard" && isVP()) renderVPDashboard();
     else if (currentView === "submit-form") renderSubmitForm();
     else if (currentView === "master-matrix") renderMasterMatrix();
     else if (currentView === "attendance") renderAttendanceView();
     else if (currentView === "daily-reports") renderDailyReportsView();
-    else if (currentView === "settings") renderSettingsView();
+    else if (currentView === "settings" && isVP()) renderSettingsView();
   }
 
   /* =========================================================
-     VIEW 1: VP SALES MANAGEMENT DASHBOARD
+     VIEW 1: VP SALES MANAGEMENT DASHBOARD (VP ONLY)
      ========================================================= */
   function renderVPDashboard() {
+    if (!isVP()) return;
     const rmFilter = $("vp-rm-filter").value || "ALL";
     const metrics = TD.computeVPMetrics(Store.state, rmFilter);
     $("print-date").textContent = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
-    // 1. Top 6 KPI Cards
-    const kpiHtml = [
+    $("vp-kpi-grid").innerHTML = [
       { label: "Companies Assigned", val: metrics.totalAssigned, sub: rmFilter === "ALL" ? `Across ${metrics.rmScorecards.length} RMs` : `Allocated to ${rmFilter}`, accent: "#1e40af" },
       { label: "Companies Initiated", val: metrics.initiated, sub: `${metrics.totalAssigned ? Math.round((metrics.initiated / metrics.totalAssigned) * 100) : 0}% started ≥1 milestone`, accent: "#4f46e5" },
       { label: "Fully Trained (6/6)", val: metrics.fullyTrained, sub: "All A–F milestones achieved", accent: "#059669" },
@@ -231,9 +376,7 @@
         <div class="kpi-sub">${esc(k.sub)}</div>
       </div>
     `).join("");
-    $("vp-kpi-grid").innerHTML = kpiHtml;
 
-    // 2. Six Mandatory Milestones Breakdown Cards (A–F)
     $("vp-milestone-cards").innerHTML = TD.MILESTONES.map((ms) => {
       const count = metrics.milestoneCounts[ms.code] || 0;
       const pct = metrics.totalAssigned > 0 ? Math.round((count / metrics.totalAssigned) * 100) : 0;
@@ -255,12 +398,11 @@
       `;
     }).join("");
 
-    // 3. HERO TABLE: RM-Wise Category Achievement (A–F) + Performance Scorecard
     const tbody = $("vp-rm-category-tbody");
     const tfoot = $("vp-rm-category-tfoot");
 
     if (metrics.rmScorecards.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="15" class="center" style="padding:28px;color:#64748b;">No RM records yet. Use the RM Submission Form to add brokers and log milestones.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="15" class="center" style="padding:28px;color:#64748b;">No RM records yet.</td></tr>`;
       tfoot.innerHTML = "";
     } else {
       tbody.innerHTML = metrics.rmScorecards.map((rm) => {
@@ -275,12 +417,7 @@
             <td><button class="rm-link-btn" data-open-rm="${esc(rm.rmName)}">${esc(rm.rmName)}</button></td>
             <td class="num"><strong>${rm.assigned}</strong></td>
             <td class="num">${rm.initiated}</td>
-            ${catCell("A")}
-            ${catCell("B")}
-            ${catCell("C")}
-            ${catCell("D")}
-            ${catCell("E")}
-            ${catCell("F")}
+            ${catCell("A")}${catCell("B")}${catCell("C")}${catCell("D")}${catCell("E")}${catCell("F")}
             <td class="num"><strong>${rm.totalMilestonesDone}</strong><span style="color:#64748b;font-size:11.5px;">/${rm.maxSlots}</span></td>
             <td class="num"><span class="badge badge-complete">${rm.fullyTrained}</span></td>
             <td class="num"><span class="badge badge-pending">${rm.pending}</span></td>
@@ -291,9 +428,7 @@
               </div>
             </td>
             <td class="num">${rm.totalAttendance}</td>
-            <td class="no-print">
-              <button class="btn btn-outline btn-xs" data-open-rm="${esc(rm.rmName)}">View Report</button>
-            </td>
+            <td class="no-print"><button class="btn btn-outline btn-xs" data-open-rm="${esc(rm.rmName)}">View Report</button></td>
           </tr>
         `;
       }).join("");
@@ -325,12 +460,10 @@
       });
     }
 
-    // 4. Charts
     Charts.renderRMCompletionChart($("chart-rm-completion"), metrics.rmScorecards);
     Charts.renderMilestoneFunnelChart($("chart-milestone-funnel"), metrics.milestoneCounts, metrics.totalAssigned);
     Charts.renderRMHeatmap($("chart-rm-heatmap"), metrics.rmScorecards);
 
-    // 5. Pending Bottleneck Watchlist (Brokers closest to 6/6)
     const pendingBrokers = (Store.state.brokers || [])
       .filter((b) => rmFilter === "ALL" || b.rmName === rmFilter)
       .map((b) => ({ broker: b, score: TD.getBrokerScore(b) }))
@@ -362,10 +495,11 @@
   }
 
   function openRMVPReportModal(rmName) {
+    if (!isVP()) return;
     const metrics = TD.computeVPMetrics(Store.state, rmName);
     const card = metrics.rmScorecards[0] || {
       rmName, assigned: 0, initiated: 0, cats: { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0 },
-      fullyTrained: 0, pending: 0, completionPct: 0, totalAttendance: 0, totalMilestonesDone: 0, maxSlots: 0
+      fullyTrained: 0, pending: 0, completionPct: 0, totalAttendance: 0
     };
     const rmBrokers = (Store.state.brokers || []).filter((b) => b.rmName === rmName);
     const rmDaily = (Store.state.dailyReports || []).filter((d) => d.rmName === rmName).slice(0, 5);
@@ -416,10 +550,8 @@
         <div class="kpi-card" style="--kpi-accent:#d97706;padding:11px;"><div class="kpi-label">Pending</div><div class="kpi-value" style="font-size:21px;">${card.pending}</div></div>
         <div class="kpi-card" style="--kpi-accent:#2563eb;padding:11px;"><div class="kpi-label">Completion %</div><div class="kpi-value" style="font-size:21px;">${card.completionPct}%</div></div>
       </div>
-
       <h3 style="margin:0 0 8px;font-size:14px;">Category Achievement (Milestones A–F)</h3>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:16px;">${catPills}</div>
-
       <h3 style="margin:0 0 8px;font-size:14px;">Assigned Broker Companies (${rmBrokers.length})</h3>
       <div class="table-wrap" style="margin-bottom:16px;">
         <table class="data-table compact-table">
@@ -427,35 +559,31 @@
           <tbody>${brokerRows}</tbody>
         </table>
       </div>
-
       <h3 style="margin:0 0 8px;font-size:14px;">Recent Daily Reports</h3>
       ${dailyList}
     `;
 
-    const footerHtml = `
-      <button class="btn btn-outline btn-sm" id="rm-modal-copy-link">🔗 Copy ${esc(rmName)} Direct Form Link</button>
-      <button class="btn btn-primary btn-sm" id="rm-modal-close">Close</button>
-    `;
-    openModal(`VP Executive Report — ${rmName}`, bodyHtml, footerHtml);
-    $("rm-modal-close").addEventListener("click", closeModal);
-    $("rm-modal-copy-link").addEventListener("click", () => {
-      copyText(getFormShareUrl(rmName), `Copied direct form link pre-selected for ${rmName}!`);
-    });
+    openModal(`VP Executive Report — ${rmName}`, bodyHtml);
   }
 
   /* =========================================================
-     VIEW 2: RM SUBMISSION FORM (GOOGLE FORM STYLE)
+     VIEW 2: RM SUBMISSION FORM
      ========================================================= */
   function renderSubmitForm() {
     if (!$("mf-date").value) $("mf-date").value = TD.todayISO();
     if (!$("dr-date").value) $("dr-date").value = TD.todayISO();
+    if (isRM()) {
+      $("submit-form-heading").textContent = `${currentRmName()} — Activity & Training Submission`;
+    } else {
+      $("submit-form-heading").textContent = "RM Activity & Training Submission Form";
+    }
     refreshMilestoneFormBrokers();
     if ($("mf-attendee-rows").children.length === 0) addAttendeeInputRow();
     autofillDailyReport();
   }
 
   function refreshMilestoneFormBrokers() {
-    const rmName = $("mf-rm").value;
+    const rmName = isRM() ? currentRmName() : $("mf-rm").value;
     const brokerSelect = $("mf-broker");
     const prev = brokerSelect.value;
     const brokers = (Store.state.brokers || []).filter((b) => b.rmName === rmName);
@@ -561,14 +689,12 @@
     const rows = Array.from($("mf-attendee-rows").querySelectorAll(".attendee-row"));
     const filled = rows.filter((r) => r.querySelector(".att-name-input").value.trim().length > 0).length;
     const countInput = $("mf-count");
-    if (filled > Number(countInput.value || 0)) {
-      countInput.value = filled;
-    }
+    if (filled > Number(countInput.value || 0)) countInput.value = filled;
   }
 
   async function handleMilestoneFormSubmit(e) {
     e.preventDefault();
-    const rmName = $("mf-rm").value;
+    const rmName = isRM() ? currentRmName() : $("mf-rm").value;
     let brokerId = $("mf-broker").value;
     const code = $("mf-milestone-code").value;
     const date = $("mf-date").value;
@@ -584,75 +710,66 @@
     if (!count || count < 1) return showToast("Number of Attendees must be at least 1.", "error");
     if (!evidence) return showToast("Completion Evidence / Visit Log Reference is mandatory per SOP.", "error");
 
-    if (brokerId === "__NEW__") {
-      const newName = $("mf-new-name").value.trim();
-      if (!newName) return showToast("Please enter the new Broker Company Name.", "error");
-      const newBroker = TD.normalizeBroker({
-        id: TD.uid("brk"),
-        rmName,
-        companyName: newName,
-        contactPerson: $("mf-new-contact").value.trim(),
-        contactDetails: $("mf-new-phone").value.trim()
+    try {
+      if (brokerId === "__NEW__") {
+        const newName = $("mf-new-name").value.trim();
+        if (!newName) return showToast("Please enter the new Broker Company Name.", "error");
+        const newBroker = TD.normalizeBroker({
+          id: TD.uid("brk"),
+          rmName,
+          companyName: newName,
+          contactPerson: $("mf-new-contact").value.trim(),
+          contactDetails: $("mf-new-phone").value.trim()
+        });
+        await Store.dispatch("UPSERT_BROKER", { broker: newBroker });
+        brokerId = newBroker.id;
+      }
+
+      const attendees = [];
+      $("mf-attendee-rows").querySelectorAll(".attendee-row").forEach((r) => {
+        const n = r.querySelector(".att-name-input").value.trim();
+        const m = r.querySelector(".att-mobile-input").value.trim();
+        if (n || m) attendees.push({ name: n || "(Unnamed)", mobile: m || "—" });
       });
-      await Store.dispatch("UPSERT_BROKER", { broker: newBroker });
-      brokerId = newBroker.id;
+
+      await Store.dispatch("LOG_MILESTONE", {
+        brokerId,
+        code,
+        session: { id: TD.uid("ses"), date, count, evidence, remarks, attendees },
+        nextFollowUpDate: nextDate,
+        brokerRemarks: remarks
+      });
+
+      const updated = Store.state.brokers.find((b) => b.id === brokerId);
+      const sc = updated ? TD.getBrokerScore(updated) : { scoreText: "1/6", status: "PENDING" };
+
+      showToast(`Saved! ${updated ? updated.companyName : "Broker"} — Milestone ${code} logged (${sc.scoreText} ${sc.status}).`, "success");
+
+      $("mf-milestone-code").value = "";
+      $("mf-evidence").value = "";
+      $("mf-count").value = "1";
+      $("mf-next-date").value = "";
+      $("mf-remarks").value = "";
+      $("mf-new-name").value = "";
+      $("mf-new-contact").value = "";
+      $("mf-new-phone").value = "";
+      $("mf-attendee-rows").innerHTML = "";
+      addAttendeeInputRow();
+
+      refreshMilestoneFormBrokers();
+      if (updated) {
+        $("mf-broker").value = updated.id;
+        handleBrokerSelectionChange();
+      }
+      updateSyncStatusUI();
+    } catch (err) {
+      showToast(err.message || "Failed to save entry.", "error");
     }
-
-    const attendees = [];
-    $("mf-attendee-rows").querySelectorAll(".attendee-row").forEach((r) => {
-      const n = r.querySelector(".att-name-input").value.trim();
-      const m = r.querySelector(".att-mobile-input").value.trim();
-      if (n || m) attendees.push({ name: n || "(Unnamed)", mobile: m || "—" });
-    });
-
-    const session = {
-      id: TD.uid("ses"),
-      date,
-      count,
-      evidence,
-      remarks,
-      attendees
-    };
-
-    await Store.dispatch("LOG_MILESTONE", {
-      brokerId,
-      code,
-      session,
-      nextFollowUpDate: nextDate,
-      brokerRemarks: remarks
-    });
-
-    const updated = Store.state.brokers.find((b) => b.id === brokerId);
-    const sc = updated ? TD.getBrokerScore(updated) : { scoreText: "1/6", status: "PENDING" };
-
-    showToast(
-      `Saved! ${updated ? updated.companyName : "Broker"} — Milestone ${code} logged (${sc.scoreText} ${sc.status}).`,
-      "success"
-    );
-
-    // Reset milestone inputs cleanly while keeping RM selected
-    $("mf-milestone-code").value = "";
-    $("mf-evidence").value = "";
-    $("mf-count").value = "1";
-    $("mf-next-date").value = "";
-    $("mf-remarks").value = "";
-    $("mf-new-name").value = "";
-    $("mf-new-contact").value = "";
-    $("mf-new-phone").value = "";
-    $("mf-attendee-rows").innerHTML = "";
-    addAttendeeInputRow();
-
-    refreshMilestoneFormBrokers();
-    if (updated) {
-      $("mf-broker").value = updated.id;
-      handleBrokerSelectionChange();
-    }
-    updateSyncStatusUI();
   }
 
   /* ---------- Form Tab 2: Daily RM Report ---------- */
   function autofillDailyReport() {
-    const rmName = $("dr-rm").value;
+    const rmName = isRM() ? currentRmName() : $("dr-rm").value;
     const date = $("dr-date").value || TD.todayISO();
     const rmBrokers = (Store.state.brokers || []).filter((b) => b.rmName === rmName);
 
@@ -694,11 +811,8 @@
 
     const tbody = $("dr-followups-tbody");
     tbody.innerHTML = "";
-    if (pendingList.length === 0) {
-      addFollowUpRow("", "", "", "");
-    } else {
-      pendingList.forEach((p) => addFollowUpRow(p.brokerCompany, p.pendingMilestones, p.nextDate, p.remarks));
-    }
+    if (pendingList.length === 0) addFollowUpRow("", "", "", "");
+    else pendingList.forEach((p) => addFollowUpRow(p.brokerCompany, p.pendingMilestones, p.nextDate, p.remarks));
   }
 
   function addFollowUpRow(company, pendingMs, nextDate, remarks) {
@@ -718,7 +832,7 @@
   async function handleDailyReportSubmit(e) {
     e.preventDefault();
     const date = $("dr-date").value;
-    const rmName = $("dr-rm").value;
+    const rmName = isRM() ? currentRmName() : $("dr-rm").value;
     const signature = $("dr-signature").value.trim();
 
     if (!date) return showToast("Please select Reporting Date.", "error");
@@ -734,35 +848,37 @@
       const pendingMilestones = tr.querySelector(".fu-pending").value.trim();
       const nextDate = tr.querySelector(".fu-date").value;
       const remarks = tr.querySelector(".fu-remarks").value.trim();
-      if (brokerCompany) {
-        followUps.push({ brokerCompany, pendingMilestones, nextDate, remarks });
-      }
+      if (brokerCompany) followUps.push({ brokerCompany, pendingMilestones, nextDate, remarks });
     });
 
-    const report = {
-      date,
-      rmName,
-      newContacted: Number($("dr-new-contacted").value) || 0,
-      counts,
-      totalAttendees: Number($("dr-total-attendees").value) || 0,
-      fullyTrainedCount: Number($("dr-fully-trained").value) || 0,
-      pendingCount: Number($("dr-pending").value) || 0,
-      followUps,
-      remarks: $("dr-remarks").value.trim(),
-      signature
-    };
-
-    await Store.dispatch("SUBMIT_DAILY", { report });
-    showToast(`Daily RM Report for ${rmName} (${date}) submitted!`, "success");
-    $("dr-remarks").value = "";
-    $("dr-new-contacted").value = "0";
-    updateSyncStatusUI();
+    try {
+      await Store.dispatch("SUBMIT_DAILY", {
+        report: {
+          date,
+          rmName,
+          newContacted: Number($("dr-new-contacted").value) || 0,
+          counts,
+          totalAttendees: Number($("dr-total-attendees").value) || 0,
+          fullyTrainedCount: Number($("dr-fully-trained").value) || 0,
+          pendingCount: Number($("dr-pending").value) || 0,
+          followUps,
+          remarks: $("dr-remarks").value.trim(),
+          signature
+        }
+      });
+      showToast(`Daily RM Report for ${rmName} (${date}) submitted!`, "success");
+      $("dr-remarks").value = "";
+      $("dr-new-contacted").value = "0";
+      updateSyncStatusUI();
+    } catch (err) {
+      showToast(err.message || "Failed to submit daily report.", "error");
+    }
   }
 
   /* ---------- Form Tab 3: Register Assigned Brokers ---------- */
   async function handleNewBrokerSubmit(e) {
     e.preventDefault();
-    const rmName = $("nb-rm").value;
+    const rmName = isRM() ? currentRmName() : $("nb-rm").value;
     const companyName = $("nb-name").value.trim();
     if (!rmName || !companyName) return showToast("RM Name and Broker Company Name are required.", "error");
 
@@ -771,24 +887,28 @@
     );
     if (exists) return showToast(`${companyName} is already assigned to ${rmName}.`, "error");
 
-    const broker = TD.normalizeBroker({
-      id: TD.uid("brk"),
-      rmName,
-      companyName,
-      contactPerson: $("nb-contact").value.trim(),
-      contactDetails: $("nb-phone").value.trim()
-    });
-    await Store.dispatch("UPSERT_BROKER", { broker });
-    showToast(`${companyName} registered under ${rmName} (0/6 PENDING).`, "success");
-    $("nb-name").value = "";
-    $("nb-contact").value = "";
-    $("nb-phone").value = "";
-    refreshMilestoneFormBrokers();
-    updateSyncStatusUI();
+    try {
+      const broker = TD.normalizeBroker({
+        id: TD.uid("brk"),
+        rmName,
+        companyName,
+        contactPerson: $("nb-contact").value.trim(),
+        contactDetails: $("nb-phone").value.trim()
+      });
+      await Store.dispatch("UPSERT_BROKER", { broker });
+      showToast(`${companyName} registered under ${rmName} (0/6 PENDING).`, "success");
+      $("nb-name").value = "";
+      $("nb-contact").value = "";
+      $("nb-phone").value = "";
+      refreshMilestoneFormBrokers();
+      updateSyncStatusUI();
+    } catch (err) {
+      showToast(err.message || "Failed to register broker.", "error");
+    }
   }
 
   async function handleBulkAddBrokers() {
-    const rmName = $("bulk-rm").value;
+    const rmName = isRM() ? currentRmName() : $("bulk-rm").value;
     const lines = $("bulk-list").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (!rmName) return showToast("Select an RM first.", "error");
     if (lines.length === 0) return showToast("Paste at least one broker company name.", "error");
@@ -804,19 +924,23 @@
       });
     }).filter((b) => b.companyName);
 
-    await Store.dispatch("BULK_ADD_BROKERS", { brokers });
-    showToast(`Registered ${brokers.length} broker company(ies) under ${rmName}!`, "success");
-    $("bulk-list").value = "";
-    refreshMilestoneFormBrokers();
-    updateSyncStatusUI();
+    try {
+      await Store.dispatch("BULK_ADD_BROKERS", { brokers });
+      showToast(`Registered ${brokers.length} broker company(ies) under ${rmName}!`, "success");
+      $("bulk-list").value = "";
+      refreshMilestoneFormBrokers();
+      updateSyncStatusUI();
+    } catch (err) {
+      showToast(err.message || "Bulk add failed.", "error");
+    }
   }
 
   /* =========================================================
-     VIEW 3: RM-WISE MASTER BROKER MATRIX (SECTION 3)
+     VIEW 3: MASTER BROKER MATRIX
      ========================================================= */
   function getFilteredMatrixBrokers() {
     const q = ($("matrix-search").value || "").trim().toLowerCase();
-    const rm = $("matrix-rm-filter").value || "ALL";
+    const rm = isRM() ? currentRmName() : ($("matrix-rm-filter").value || "ALL");
     const status = $("matrix-status-filter").value || "ALL";
     const missing = $("matrix-missing-filter").value || "ALL";
 
@@ -873,7 +997,7 @@
             <td>
               <div style="display:flex;gap:5px;">
                 <button class="btn btn-outline btn-xs" data-broker-detail="${esc(b.id)}">View</button>
-                <button class="btn btn-ghost btn-xs" data-reassign-broker="${esc(b.id)}" title="Reassign RM">⇄ RM</button>
+                ${isVP() ? `<button class="btn btn-ghost btn-xs" data-reassign-broker="${esc(b.id)}" title="Reassign RM">⇄ RM</button>` : ""}
               </div>
             </td>
           </tr>
@@ -885,11 +1009,8 @@
           const [brokerId, code] = btn.dataset.msClick.split("|");
           const b = Store.state.brokers.find((x) => x.id === brokerId);
           if (!b) return;
-          if (b.milestones[code] && b.milestones[code].completed) {
-            openMilestoneDetailModal(b, code);
-          } else {
-            openQuickMilestoneModal(brokerId, code);
-          }
+          if (b.milestones[code] && b.milestones[code].completed) openMilestoneDetailModal(b, code);
+          else openQuickMilestoneModal(brokerId, code);
         });
       });
 
@@ -921,33 +1042,15 @@
         <span style="font-size:12px;">Evidence rule: ${esc(ms.evidence)}</span></div>
       </div>
       <div class="form-row-2">
-        <div class="field">
-          <label>Completion / Visit Date <span class="req">*</span></label>
-          <input type="date" id="qm-date" value="${TD.todayISO()}" />
-        </div>
-        <div class="field">
-          <label>Number of Attendees <span class="req">*</span></label>
-          <input type="number" id="qm-count" min="1" value="1" />
-        </div>
+        <div class="field"><label>Completion / Visit Date <span class="req">*</span></label><input type="date" id="qm-date" value="${TD.todayISO()}" /></div>
+        <div class="field"><label>Number of Attendees <span class="req">*</span></label><input type="number" id="qm-count" min="1" value="1" /></div>
       </div>
-      <div class="field">
-        <label>Completion Evidence / Visit Log Reference <span class="req">*</span></label>
-        <input type="text" id="qm-evidence" placeholder="e.g., Signed Attendance Sheet / Visit Register Ref" />
-      </div>
+      <div class="field"><label>Completion Evidence / Visit Log Reference <span class="req">*</span></label><input type="text" id="qm-evidence" placeholder="e.g., Signed Attendance Sheet / Visit Register Ref" /></div>
       <div class="form-row-2">
-        <div class="field">
-          <label>Primary Attendee Name</label>
-          <input type="text" id="qm-att-name" value="${esc(broker.contactPerson || "")}" placeholder="Attendee name" />
-        </div>
-        <div class="field">
-          <label>Attendee Mobile Number</label>
-          <input type="text" id="qm-att-mobile" value="${esc(broker.contactDetails || "")}" placeholder="Mobile number" />
-        </div>
+        <div class="field"><label>Primary Attendee Name</label><input type="text" id="qm-att-name" value="${esc(broker.contactPerson || "")}" placeholder="Attendee name" /></div>
+        <div class="field"><label>Attendee Mobile Number</label><input type="text" id="qm-att-mobile" value="${esc(broker.contactDetails || "")}" placeholder="Mobile number" /></div>
       </div>
-      <div class="field">
-        <label>Remarks (Optional)</label>
-        <input type="text" id="qm-remarks" placeholder="Session notes" />
-      </div>
+      <div class="field"><label>Remarks (Optional)</label><input type="text" id="qm-remarks" placeholder="Session notes" /></div>
     `;
     const footerHtml = `
       <button class="btn btn-outline btn-sm" id="qm-cancel">Cancel</button>
@@ -966,21 +1069,18 @@
       const attMob = $("qm-att-mobile").value.trim();
       const attendees = attName ? [{ name: attName, mobile: attMob || "—" }] : [];
 
-      await Store.dispatch("LOG_MILESTONE", {
-        brokerId,
-        code,
-        session: {
-          id: TD.uid("ses"),
-          date,
-          count,
-          evidence,
-          remarks: $("qm-remarks").value.trim(),
-          attendees
-        }
-      });
-      closeModal();
-      showToast(`Milestone ${code} completed for ${broker.companyName}!`, "success");
-      renderCurrentView();
+      try {
+        await Store.dispatch("LOG_MILESTONE", {
+          brokerId,
+          code,
+          session: { id: TD.uid("ses"), date, count, evidence, remarks: $("qm-remarks").value.trim(), attendees }
+        });
+        closeModal();
+        showToast(`Milestone ${code} completed for ${broker.companyName}!`, "success");
+        renderCurrentView();
+      } catch (err) {
+        showToast(err.message || "Update failed.", "error");
+      }
     });
   }
 
@@ -1064,24 +1164,30 @@
       ${reassignHtml}
     `;
 
-    const footerHtml = `
-      <button class="btn btn-danger-outline btn-sm" id="bd-delete" style="margin-right:auto;">Delete Broker</button>
-      <button class="btn btn-outline btn-sm" id="bd-reassign">⇄ Reassign RM</button>
-      <button class="btn btn-primary btn-sm" id="bd-close">Close</button>
-    `;
+    const footerHtml = isVP()
+      ? `
+        <button class="btn btn-danger-outline btn-sm" id="bd-delete" style="margin-right:auto;">Delete Broker</button>
+        <button class="btn btn-outline btn-sm" id="bd-reassign">⇄ Reassign RM</button>
+        <button class="btn btn-primary btn-sm" id="bd-close">Close</button>
+      `
+      : `<button class="btn btn-primary btn-sm" id="bd-close">Close</button>`;
+
     openModal(`${b.companyName} — Master Training Record`, bodyHtml, footerHtml);
     $("bd-close").addEventListener("click", closeModal);
-    $("bd-reassign").addEventListener("click", () => { closeModal(); openReassignRMModal(b.id); });
-    $("bd-delete").addEventListener("click", async () => {
-      if (!confirm(`Delete ${b.companyName} and its milestone records?`)) return;
-      await Store.dispatch("DELETE_BROKER", { brokerId: b.id });
-      closeModal();
-      showToast(`${b.companyName} removed.`, "success");
-      renderCurrentView();
-    });
+    if (isVP()) {
+      $("bd-reassign").addEventListener("click", () => { closeModal(); openReassignRMModal(b.id); });
+      $("bd-delete").addEventListener("click", async () => {
+        if (!confirm(`Delete ${b.companyName} and its milestone records?`)) return;
+        await Store.dispatch("DELETE_BROKER", { brokerId: b.id });
+        closeModal();
+        showToast(`${b.companyName} removed.`, "success");
+        renderCurrentView();
+      });
+    }
   }
 
   function openReassignRMModal(brokerId) {
+    if (!isVP()) return;
     const b = Store.state.brokers.find((x) => x.id === brokerId);
     if (!b) return;
     const opts = getAllRms().map((rm) => `<option value="${esc(rm)}" ${rm === b.rmName ? "selected" : ""}>${esc(rm)}</option>`).join("");
@@ -1089,7 +1195,7 @@
       <p class="field-hint mb-12">Per Standard Operating Rules, every broker company maps to one responsible RM and any reassignment must be approved and logged.</p>
       <div class="field"><label>Current RM</label><input type="text" value="${esc(b.rmName)}" disabled /></div>
       <div class="field"><label>New Responsible RM <span class="req">*</span></label><select id="ra-new-rm">${opts}</select></div>
-      <div class="field"><label>Approved By (Project Head / VP Sales) <span class="req">*</span></label><input type="text" id="ra-approver" placeholder="e.g., VP Sales" /></div>
+      <div class="field"><label>Approved By (Project Head / VP Sales) <span class="req">*</span></label><input type="text" id="ra-approver" value="VP Sales" /></div>
       <div class="field"><label>Reason for Reassignment</label><input type="text" id="ra-reason" placeholder="e.g., Territory realignment" /></div>
     `;
     const footerHtml = `
@@ -1112,12 +1218,11 @@
   }
 
   /* =========================================================
-     VIEW 4: ATTENDANCE MATRIX & SUPPORTING REGISTER (SECTION 4)
+     VIEW 4: ATTENDANCE MATRIX & SUPPORTING REGISTER
      ========================================================= */
   function renderAttendanceView() {
-    // Matrix
     const q = ($("att-search").value || "").trim().toLowerCase();
-    const rm = $("att-rm-filter").value || "ALL";
+    const rm = isRM() ? currentRmName() : ($("att-rm-filter").value || "ALL");
     const brokers = (Store.state.brokers || []).filter((b) => {
       if (rm !== "ALL" && b.rmName !== rm) return false;
       if (q && !`${b.companyName} ${b.rmName}`.toLowerCase().includes(q)) return false;
@@ -1153,23 +1258,17 @@
       $("att-matrix-tfoot").innerHTML = `
         <tr>
           <td colspan="2">TOTAL ATTENDANCES (${brokers.length} Companies)</td>
-          <td class="num">${totals.A}</td>
-          <td class="num">${totals.B}</td>
-          <td class="num">${totals.C}</td>
-          <td class="num">${totals.D}</td>
-          <td class="num">${totals.E}</td>
-          <td class="num">${totals.F}</td>
-          <td class="num">${totals.total}</td>
-          <td></td>
+          <td class="num">${totals.A}</td><td class="num">${totals.B}</td><td class="num">${totals.C}</td>
+          <td class="num">${totals.D}</td><td class="num">${totals.E}</td><td class="num">${totals.F}</td>
+          <td class="num">${totals.total}</td><td></td>
         </tr>
       `;
     }
 
-    // Supporting Register
     const allReg = TD.getAttendanceRegister(Store.state);
     $("att-register-count").textContent = allReg.length;
     const rq = ($("reg-search").value || "").trim().toLowerCase();
-    const rRm = $("reg-rm-filter").value || "ALL";
+    const rRm = isRM() ? currentRmName() : ($("reg-rm-filter").value || "ALL");
     const rMs = $("reg-ms-filter").value || "ALL";
 
     const filteredReg = allReg.filter((r) => {
@@ -1198,10 +1297,10 @@
   }
 
   /* =========================================================
-     VIEW 5: DAILY RM REPORTS (SECTION 5)
+     VIEW 5: DAILY RM REPORTS
      ========================================================= */
   function renderDailyReportsView() {
-    const rm = $("dr-list-rm-filter").value || "ALL";
+    const rm = isRM() ? currentRmName() : ($("dr-list-rm-filter").value || "ALL");
     const dt = $("dr-list-date-filter").value || "";
     const reports = (Store.state.dailyReports || []).filter((d) => {
       if (rm !== "ALL" && d.rmName !== rm) return false;
@@ -1263,12 +1362,12 @@
         <thead><tr><th>Daily Activity / Achievement</th><th class="num">Today's Count</th></tr></thead>
         <tbody>
           <tr><td>New broker companies contacted</td><td class="num"><strong>${d.newContacted || 0}</strong></td></tr>
-          <tr><td>Broker companies completing Milestone A (Current PPT)</td><td class="num">${(d.counts && d.counts.A) || 0}</td></tr>
-          <tr><td>Broker companies completing Milestone B (New PPT)</td><td class="num">${(d.counts && d.counts.B) || 0}</td></tr>
-          <tr><td>Broker companies completing Milestone C (Post-RERA PPT)</td><td class="num">${(d.counts && d.counts.C) || 0}</td></tr>
-          <tr><td>Broker companies completing Milestone D (Islands &amp; Trecento)</td><td class="num">${(d.counts && d.counts.D) || 0}</td></tr>
-          <tr><td>Broker companies completing Milestone E (Sec 129 Visit)</td><td class="num">${(d.counts && d.counts.E) || 0}</td></tr>
-          <tr><td>Broker companies completing Milestone F (Sec 150 Visit)</td><td class="num">${(d.counts && d.counts.F) || 0}</td></tr>
+          <tr><td>Milestone A (Current PPT)</td><td class="num">${(d.counts && d.counts.A) || 0}</td></tr>
+          <tr><td>Milestone B (New PPT)</td><td class="num">${(d.counts && d.counts.B) || 0}</td></tr>
+          <tr><td>Milestone C (Post-RERA PPT)</td><td class="num">${(d.counts && d.counts.C) || 0}</td></tr>
+          <tr><td>Milestone D (Islands &amp; Trecento)</td><td class="num">${(d.counts && d.counts.D) || 0}</td></tr>
+          <tr><td>Milestone E (Sec 129 Visit)</td><td class="num">${(d.counts && d.counts.E) || 0}</td></tr>
+          <tr><td>Milestone F (Sec 150 Visit)</td><td class="num">${(d.counts && d.counts.F) || 0}</td></tr>
           <tr><td>Total people attended across sessions</td><td class="num"><strong>${d.totalAttendees || 0}</strong></td></tr>
           <tr><td>Companies completing all six milestones (6/6)</td><td class="num"><strong>${d.fullyTrainedCount || 0}</strong></td></tr>
           <tr><td>Companies pending completion</td><td class="num">${d.pendingCount || 0}</td></tr>
@@ -1286,87 +1385,154 @@
   }
 
   /* =========================================================
-     VIEW 6: SETTINGS & TEAM SETUP
+     VIEW 6: VP TEAM, RM LOGINS & SYNC SETUP (VP ONLY)
      ========================================================= */
   function renderSettingsView() {
-    $("share-form-url").value = getFormShareUrl();
-    $("vp-pin-input").value = Store.settings.vpPin || "";
-    $("gas-url-input").value = Store.settings.gasUrl || "";
+    if (!isVP()) return;
+    $("share-rm-portal-url").value = getPortalUrl("rm");
+    $("share-vp-portal-url").value = getPortalUrl("vp");
+    $("vp-new-username").value = Store.session.user.username || "vp";
 
-    const list = $("rm-roster-list");
-    const rms = getAllRms();
-    list.innerHTML = rms.map((rm) => {
-      const count = (Store.state.brokers || []).filter((b) => b.rmName === rm).length;
+    const list = $("rm-accounts-list");
+    const rmUsers = (Store.state.users || []).filter((u) => u.role === "rm");
+
+    if (rmUsers.length === 0) {
+      list.innerHTML = `<div class="field-hint">No RM login accounts created yet.</div>`;
+      return;
+    }
+
+    list.innerHTML = rmUsers.map((u) => {
+      const count = (Store.state.brokers || []).filter((b) => b.rmName === u.rmName).length;
       return `
         <div class="roster-item">
           <div>
-            <strong>${esc(rm)}</strong>
-            <div class="roster-meta">${count} broker company(ies) assigned</div>
+            <strong>${esc(u.rmName)}</strong>
+            <span class="badge ${u.active ? "badge-complete" : "badge-muted"}" style="margin-left:6px;">${u.active ? "Active" : "Disabled"}</span>
+            <div class="roster-meta">Login username: <code>${esc(u.username)}</code> &bull; ${count} broker(s) assigned</div>
           </div>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-outline btn-xs" data-copy-rm-link="${esc(rm)}" title="Copy pre-filled form link for this RM">🔗 Link</button>
-            <button class="btn btn-danger-outline btn-xs" data-remove-rm="${esc(rm)}" ${count > 0 ? 'title="Reassign brokers before removing" disabled style="opacity:0.45;cursor:not-allowed;"' : ""}>Remove</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-xs" data-reset-pw="${esc(u.id)}" data-rm-label="${esc(u.rmName)}">🔑 Reset PW</button>
+            <button class="btn btn-outline btn-xs" data-toggle-user="${esc(u.id)}" data-next-active="${u.active ? "0" : "1"}">${u.active ? "Disable" : "Enable"}</button>
+            <button class="btn btn-danger-outline btn-xs" data-delete-user="${esc(u.id)}" ${count > 0 ? 'disabled title="Reassign brokers first" style="opacity:0.45;cursor:not-allowed;"' : ""}>Delete</button>
           </div>
         </div>
       `;
     }).join("");
 
-    list.querySelectorAll("[data-copy-rm-link]").forEach((btn) => {
+    list.querySelectorAll("[data-reset-pw]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const rm = btn.dataset.copyRmLink;
-        copyText(getFormShareUrl(rm), `Copied direct form link for ${rm}!`);
+        const uid = btn.dataset.resetPw;
+        const label = btn.dataset.rmLabel;
+        openModal(
+          `Reset Password — ${label}`,
+          `<div class="field"><label>New Password (min 4 characters) <span class="req">*</span></label><input type="text" id="reset-pw-val" placeholder="Enter new password" /></div>`,
+          `<button class="btn btn-outline btn-sm" id="rp-cancel">Cancel</button><button class="btn btn-primary btn-sm" id="rp-save">Update Password</button>`
+        );
+        $("rp-cancel").addEventListener("click", closeModal);
+        $("rp-save").addEventListener("click", async () => {
+          const pw = $("reset-pw-val").value.trim();
+          if (pw.length < 4) return showToast("Password must be at least 4 characters.", "error");
+          try {
+            await Store.dispatch("UPDATE_RM_PASSWORD", { userId: uid, password: pw });
+            closeModal();
+            showToast(`Password updated for ${label}!`, "success");
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        });
       });
     });
 
-    list.querySelectorAll("[data-remove-rm]").forEach((btn) => {
+    list.querySelectorAll("[data-toggle-user]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const rm = btn.dataset.removeRm;
-        const nextRms = Store.state.rms.filter((x) => x !== rm);
-        if (nextRms.length === 0) return showToast("Keep at least one RM in the roster.", "error");
-        await Store.dispatch("UPDATE_RMS", { rms: nextRms });
-        showToast(`Removed ${rm}.`, "success");
-        renderSettingsView();
-        renderAllDropdowns();
+        try {
+          await Store.dispatch("TOGGLE_USER_ACTIVE", { userId: btn.dataset.toggleUser, active: btn.dataset.nextActive === "1" });
+          showToast("RM account status updated.", "success");
+          renderSettingsView();
+        } catch (err) { showToast(err.message, "error"); }
       });
     });
+
+    list.querySelectorAll("[data-delete-user]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this RM login account?")) return;
+        try {
+          await Store.dispatch("DELETE_RM_USER", { userId: btn.dataset.deleteUser });
+          showToast("RM account deleted.", "success");
+          renderSettingsView();
+          renderAllDropdowns();
+        } catch (err) { showToast(err.message, "error"); }
+      });
+    });
+  }
+
+  /* =========================================================
+     REAL-TIME AUTO-SYNC LOOP
+     ========================================================= */
+  async function pollLiveSync() {
+    if (Store.mode !== "api" || !Store.session || document.hidden) return;
+    try {
+      const prevStamp = Store.state ? Store.state.updatedAt : "";
+      const prevB = Store.state ? (Store.state.brokers || []).length : 0;
+      const prevD = Store.state ? (Store.state.dailyReports || []).length : 0;
+      await Store.refresh();
+      if (!Store.session) {
+        renderAuthScreen();
+        return;
+      }
+      const nextStamp = Store.state ? Store.state.updatedAt : "";
+      const nextB = Store.state ? (Store.state.brokers || []).length : 0;
+      const nextD = Store.state ? (Store.state.dailyReports || []).length : 0;
+      if (nextStamp !== prevStamp || nextB !== prevB || nextD !== prevD) {
+        const modalOpen = !$("modal-overlay").classList.contains("hidden");
+        if (!modalOpen && currentView !== "submit-form" && currentView !== "settings") {
+          renderCurrentView();
+        }
+      }
+    } catch (e) { /* ignore transient hiccup */ }
+  }
+
+  function startRealtimeSync() {
+    if (liveSyncTimer) clearInterval(liveSyncTimer);
+    if (Store.mode !== "api") return;
+    liveSyncTimer = setInterval(pollLiveSync, 8000);
   }
 
   /* =========================================================
      WIRE UP EVENTS & BOOTSTRAP
      ========================================================= */
   function bindEvents() {
-    // Sidebar navigation
+    // Login screen portal switcher
+    document.querySelectorAll("[data-portal-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeLoginPortal = btn.dataset.portalTab;
+        $("login-error").classList.add("hidden");
+        renderAuthScreen();
+      });
+    });
+    $("login-form").addEventListener("submit", handleLoginSubmit);
+
+    // Sidebar & Logout
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.addEventListener("click", () => setView(btn.dataset.view));
     });
-
-    $("mobile-menu-btn").addEventListener("click", () => {
-      $("sidebar").classList.toggle("open");
-    });
-    $("mobile-quick-submit").addEventListener("click", () => setView("submit-form"));
+    $("mobile-menu-btn").addEventListener("click", () => $("sidebar").classList.toggle("open"));
+    $("logout-btn").addEventListener("click", handleLogout);
+    $("mobile-logout-btn").addEventListener("click", handleLogout);
 
     $("copy-form-link-btn").addEventListener("click", () => {
-      copyText(getFormShareUrl(), "RM Submission Form link copied! Share with your team.");
+      copyText(getPortalUrl("rm"), "Dedicated RM Portal Login link copied! Share with your RMs.");
     });
 
-    $("switch-to-vp-btn").addEventListener("click", () => {
-      if (Store.settings.vpPin) {
-        const entered = prompt("Enter VP Dashboard PIN:");
-        if (entered !== Store.settings.vpPin) {
-          showToast("Incorrect VP PIN.", "error");
-          return;
-        }
-      }
-      const url = new URL(window.location.href);
-      url.searchParams.delete("mode");
-      url.searchParams.delete("rm");
-      window.history.replaceState({}, "", url.toString());
-      setRmOnlyMode(false);
+    $("rm-refresh-btn").addEventListener("click", async () => {
+      await Store.refresh();
+      renderCurrentView();
+      showToast("Synced latest records.", "success");
     });
 
-    // Sample banner
+    // Sample banner (VP only)
     $("banner-clear-sample-btn").addEventListener("click", async () => {
-      if (!confirm("Clear sample demo data and start fresh? Your RM list will be preserved.")) return;
+      if (!confirm("Clear sample demo broker records and start fresh? All RM & VP login accounts will be preserved.")) return;
       await Store.dispatch("REPLACE_ALL", { state: TD.createEmptyState(Store.state.rms) });
       showToast("Cleared demo data — ready for live team entries!", "success");
       renderCurrentView();
@@ -1376,7 +1542,7 @@
       $("sample-banner").classList.add("hidden");
     });
 
-    // Modal close
+    // Modal
     $("modal-close-btn").addEventListener("click", closeModal);
     $("modal-overlay").addEventListener("click", (e) => { if (e.target === $("modal-overlay")) closeModal(); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
@@ -1386,19 +1552,18 @@
     $("vp-refresh-btn").addEventListener("click", async () => {
       await Store.refresh();
       renderCurrentView();
-      showToast("Dashboard refreshed.", "success");
+      showToast("VP Dashboard refreshed.", "success");
     });
     $("vp-export-excel-btn").addEventListener("click", () => {
       Exp.exportFourSheetExcelWorkbook(Store.state);
       showToast("4-Sheet Excel Workbook downloaded!", "success");
     });
     $("vp-print-btn").addEventListener("click", () => window.print());
-
     $("export-rm-scorecard-csv").addEventListener("click", () => {
       const m = TD.computeVPMetrics(Store.state, $("vp-rm-filter").value);
       Exp.downloadCSV(
         `RM_Category_Scorecard_${TD.todayISO()}.csv`,
-        ["RM Name", "Assigned", "Initiated", "A (Current PPT)", "B (New PPT)", "C (Post-RERA)", "D (Islands)", "E (Sec 129)", "F (Sec 150)", "Total Milestones", "Fully Trained (6/6)", "Pending", "Completion %", "Total Attendees"],
+        ["RM Name", "Assigned", "Initiated", "A", "B", "C", "D", "E", "F", "Total Milestones", "Fully Trained (6/6)", "Pending", "Completion %", "Total Attendees"],
         m.rmScorecards.map((r) => [r.rmName, r.assigned, r.initiated, r.cats.A, r.cats.B, r.cats.C, r.cats.D, r.cats.E, r.cats.F, `${r.totalMilestonesDone}/${r.maxSlots}`, r.fullyTrained, r.pending, `${r.completionPct}%`, r.totalAttendance])
       );
       showToast("RM Scorecard CSV exported!", "success");
@@ -1417,7 +1582,6 @@
       });
     });
 
-    // Milestone form events
     $("mf-rm").addEventListener("change", refreshMilestoneFormBrokers);
     $("mf-broker").addEventListener("change", handleBrokerSelectionChange);
     $("mf-add-attendee-btn").addEventListener("click", () => addAttendeeInputRow());
@@ -1432,18 +1596,16 @@
       }, 10);
     });
 
-    // Daily report form events
     $("dr-rm").addEventListener("change", autofillDailyReport);
     $("dr-date").addEventListener("change", autofillDailyReport);
     $("dr-recalc-btn").addEventListener("click", autofillDailyReport);
     $("dr-add-followup-btn").addEventListener("click", () => addFollowUpRow());
     $("daily-report-form").addEventListener("submit", handleDailyReportSubmit);
 
-    // New broker & bulk add
     $("new-broker-form").addEventListener("submit", handleNewBrokerSubmit);
     $("bulk-add-btn").addEventListener("click", handleBulkAddBrokers);
 
-    // Master Matrix controls
+    // Master Matrix
     $("matrix-add-btn").addEventListener("click", () => setView("submit-form"));
     $("matrix-search").addEventListener("input", renderMasterMatrix);
     $("matrix-rm-filter").addEventListener("change", renderMasterMatrix);
@@ -1452,7 +1614,7 @@
     $("matrix-export-csv").addEventListener("click", () => {
       const list = getFilteredMatrixBrokers();
       Exp.downloadCSV(
-        `Master_Broker_Matrix_${TD.todayISO()}.csv`,
+        `Broker_Matrix_${TD.todayISO()}.csv`,
         ["Sr.", "RM Name", "Broker Company", "Contact Person", "Contact Details", "A", "B", "C", "D", "E", "F", "Score", "Status", "Next Follow-up"],
         list.map((b, i) => {
           const sc = TD.getBrokerScore(b);
@@ -1465,10 +1627,10 @@
           ];
         })
       );
-      showToast("Master Broker Matrix CSV exported!", "success");
+      showToast("Broker Matrix CSV exported!", "success");
     });
 
-    // Attendance subtabs & filters
+    // Attendance
     document.querySelectorAll("[data-att-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("[data-att-tab]").forEach((b) => b.classList.remove("active"));
@@ -1502,14 +1664,14 @@
     $("att-export-register-csv").addEventListener("click", () => {
       const reg = TD.getAttendanceRegister(Store.state);
       Exp.downloadCSV(
-        `Supporting_Attendance_Register_${TD.todayISO()}.csv`,
+        `Attendance_Register_${TD.todayISO()}.csv`,
         ["Date", "RM Name", "Broker Company", "Milestone", "Attendee Name", "Mobile Number", "Evidence"],
         reg.map((r) => [r.date, r.rmName, r.brokerCompany, r.milestoneCode, r.attendeeName, r.mobile, r.evidence])
       );
       showToast("Supporting Attendance Register CSV exported!", "success");
     });
 
-    // Daily reports view controls
+    // Daily Reports
     $("dr-new-btn").addEventListener("click", () => {
       setView("submit-form");
       document.querySelector('[data-form-tab="daily"]').click();
@@ -1535,41 +1697,55 @@
       showToast("Daily RM Reports CSV exported!", "success");
     });
 
-    // Settings controls
-    $("add-rm-btn").addEventListener("click", async () => {
-      const name = $("new-rm-input").value.trim();
-      if (!name) return showToast("Enter an RM name first.", "error");
-      if (getAllRms().some((r) => r.toLowerCase() === name.toLowerCase())) {
-        return showToast(`${name} already exists.`, "error");
+    // VP Settings: RM Login Accounts & Credentials
+    $("add-rm-account-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const rmName = $("new-rm-name").value.trim();
+      const username = $("new-rm-username").value.trim().toLowerCase();
+      const password = $("new-rm-password").value.trim();
+      try {
+        await Store.dispatch("CREATE_RM_USER", { rmName, username, password });
+        $("new-rm-name").value = "";
+        $("new-rm-username").value = "";
+        $("new-rm-password").value = "";
+        showToast(`Created RM login "${username}" for ${rmName}!`, "success");
+        renderSettingsView();
+        renderAllDropdowns();
+      } catch (err) {
+        showToast(err.message, "error");
       }
-      const nextRms = [...Store.state.rms, name];
-      await Store.dispatch("UPDATE_RMS", { rms: nextRms });
-      $("new-rm-input").value = "";
-      showToast(`Added ${name} to RM Roster!`, "success");
-      renderSettingsView();
-      renderAllDropdowns();
     });
 
-    $("copy-share-url-btn").addEventListener("click", () => {
-      copyText($("share-form-url").value, "RM Form URL copied!");
+    $("copy-rm-portal-btn").addEventListener("click", () => {
+      copyText($("share-rm-portal-url").value, "Dedicated RM Portal Login link copied!");
+    });
+    $("copy-vp-portal-btn").addEventListener("click", () => {
+      copyText($("share-vp-portal-url").value, "VP Sales Portal Login link copied!");
     });
 
-    $("save-vp-pin-btn").addEventListener("click", () => {
-      const pin = $("vp-pin-input").value.trim();
-      Store.saveSettings({ vpPin: pin });
-      showToast(pin ? "VP Dashboard PIN saved!" : "VP Dashboard PIN cleared (open access).", "success");
+    $("save-vp-creds-btn").addEventListener("click", async () => {
+      const username = $("vp-new-username").value.trim().toLowerCase();
+      const password = $("vp-new-password").value.trim();
+      if (!username) return showToast("VP Username is required.", "error");
+      if (password && password.length < 4) return showToast("New password must be at least 4 characters.", "error");
+      try {
+        await Store.dispatch("UPDATE_VP_CREDENTIALS", { username, password });
+        $("vp-new-password").value = "";
+        $("user-role-tag").textContent = `VP Executive • @${Store.session.user.username}`;
+        showToast("VP credentials updated!", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
     });
 
     $("settings-export-excel").addEventListener("click", () => {
       Exp.exportFourSheetExcelWorkbook(Store.state);
       showToast("4-Sheet Excel Workbook downloaded!", "success");
     });
-
     $("settings-export-json").addEventListener("click", () => {
       Exp.exportJSONBackup(Store.state);
       showToast("Full JSON backup downloaded!", "success");
     });
-
     $("settings-import-json").addEventListener("change", (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -1581,96 +1757,55 @@
           showToast("Team JSON data merged successfully!", "success");
           renderCurrentView();
         } catch (err) {
-          showToast("Invalid JSON file.", "error");
+          showToast(err.message || "Invalid JSON file.", "error");
         }
         e.target.value = "";
       };
       reader.readAsText(file);
     });
-
     $("settings-load-sample").addEventListener("click", async () => {
-      if (!confirm("Load sample demo data? This replaces current entries.")) return;
+      if (!confirm("Load sample demo broker records? Your RM & VP login accounts will be preserved.")) return;
       Store.saveSettings({ bannerDismissed: false });
       await Store.dispatch("REPLACE_ALL", { state: TD.createSampleState() });
       showToast("Demo sample data loaded!", "success");
       renderCurrentView();
     });
-
     $("settings-clear-all").addEventListener("click", async () => {
-      if (!confirm("Clear ALL broker companies, attendance records, and daily reports? This cannot be undone.")) return;
+      if (!confirm("Clear ALL broker companies, attendance records, and daily reports? Your RM & VP login accounts will remain active.")) return;
       await Store.dispatch("REPLACE_ALL", { state: TD.createEmptyState(Store.state.rms) });
-      showToast("All records cleared. Ready for fresh live data!", "success");
+      showToast("All broker records cleared!", "success");
       renderCurrentView();
     });
 
-    $("save-gas-url-btn").addEventListener("click", async () => {
-      const url = $("gas-url-input").value.trim();
-      Store.saveSettings({ gasUrl: url });
-      await Store.init();
-      renderCurrentView();
-      showToast(url ? "Webhook URL saved & checked." : "Webhook URL removed.", "success");
-    });
-  }
-
-  let liveSyncTimer = null;
-  let lastSyncedStamp = "";
-
-  async function pollLiveSync() {
-    if (Store.mode !== "api" && Store.mode !== "gas") return;
-    if (document.hidden) return;
-    try {
-      const prevStamp = Store.state ? Store.state.updatedAt : "";
-      const prevBrokerCount = Store.state ? (Store.state.brokers || []).length : 0;
-      const prevDailyCount = Store.state ? (Store.state.dailyReports || []).length : 0;
-
-      await Store.refresh();
-
-      const nextStamp = Store.state ? Store.state.updatedAt : "";
-      const nextBrokerCount = Store.state ? (Store.state.brokers || []).length : 0;
-      const nextDailyCount = Store.state ? (Store.state.dailyReports || []).length : 0;
-      const changed = nextStamp !== prevStamp || nextBrokerCount !== prevBrokerCount || nextDailyCount !== prevDailyCount;
-
-      if (changed) {
-        lastSyncedStamp = nextStamp;
-        const modalOpen = !$("modal-overlay").classList.contains("hidden");
-        // Never interrupt form typing or an open modal
-        if (!modalOpen && currentView !== "submit-form" && currentView !== "settings") {
-          renderCurrentView();
-        } else if (currentView === "submit-form") {
-          // Quietly keep RM/broker dropdowns fresh only if user isn't mid-edit
-          const activeTag = document.activeElement ? document.activeElement.tagName : "";
-          if (!["INPUT", "TEXTAREA", "SELECT"].includes(activeTag)) {
-            renderAllDropdowns();
-          }
-        }
-      }
-    } catch (e) {
-      // Ignore transient network hiccups during background sync
-    }
-  }
-
-  function startRealtimeSync() {
-    if (liveSyncTimer) clearInterval(liveSyncTimer);
-    if (Store.mode !== "api" && Store.mode !== "gas") return;
-    lastSyncedStamp = Store.state ? Store.state.updatedAt : "";
-    liveSyncTimer = setInterval(pollLiveSync, 8000);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) pollLiveSync();
     });
   }
 
   async function init() {
-    await Store.init();
-    bindEvents();
-    renderAllDropdowns();
-
     const params = new URLSearchParams(window.location.search);
-    if (params.get("mode") === "form") {
-      setRmOnlyMode(true, params.get("rm"));
-    } else {
-      setRmOnlyMode(false);
+    const p = (params.get("portal") || "").toLowerCase();
+    if (p === "rm" || p === "vp") {
+      lockedPortalParam = p;
+      activeLoginPortal = p;
+    } else if (params.get("mode") === "form") {
+      lockedPortalParam = "rm";
+      activeLoginPortal = "rm";
     }
-    startRealtimeSync();
+
+    bindEvents();
+    await Store.probeBackend();
+    const restored = await Store.restoreSession();
+
+    // If URL is locked to ?portal=rm and saved session was VP (or vice versa), show login
+    if (restored && (!lockedPortalParam || Store.session.user.role === lockedPortalParam)) {
+      enterAuthenticatedApp();
+    } else {
+      if (restored && lockedPortalParam && Store.session.user.role !== lockedPortalParam) {
+        Store.logout();
+      }
+      renderAuthScreen();
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);
