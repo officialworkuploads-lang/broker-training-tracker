@@ -30,6 +30,13 @@
   function isRM() { return Store.session && Store.session.user && Store.session.user.role === "rm"; }
   function currentRmName() { return isRM() ? Store.session.user.rmName : ""; }
 
+  function isValidMobile(val) {
+    const s = String(val || "").trim();
+    if (!s) return true; // optional when empty
+    const digits = s.replace(/[\s\-()+]/g, "");
+    return /^\d{10,15}$/.test(digits);
+  }
+
   function showToast(message, type) {
     const container = $("toast-container");
     const el = document.createElement("div");
@@ -87,7 +94,13 @@
 
   function getAllRms() {
     if (isRM()) return [currentRmName()];
-    const set = new Set((Store.state && Store.state.rms) || []);
+    const set = new Set();
+    const users = (Store.state && Store.state.users) || [];
+    if (users.length > 0) {
+      users.forEach((u) => { if (u.role === "rm" && u.rmName) set.add(u.rmName); });
+    } else {
+      ((Store.state && Store.state.rms) || []).forEach((r) => { if (r) set.add(r); });
+    }
     ((Store.state && Store.state.brokers) || []).forEach((b) => { if (b.rmName) set.add(b.rmName); });
     return Array.from(set);
   }
@@ -168,6 +181,9 @@
       altLink.innerHTML = "";
     }
 
+    const demoHintBox = $("auth-demo-hint");
+    demoHintBox.classList.toggle("hidden", !Store.showDemoCreds);
+
     demoBody.querySelectorAll("[data-fill-cred]").forEach((chip) => {
       chip.addEventListener("click", () => {
         const [u, p] = chip.dataset.fillCred.split("|");
@@ -177,6 +193,14 @@
       });
     });
 
+    const cloudWarn = $("auth-cloud-warning");
+    if (Store.cloudError) {
+      cloudWarn.textContent = `⚠️ Cloud Sync Offline: ${Store.cloudError} Entries will ONLY save in this browser and will NOT sync to VP until storage is connected.`;
+      cloudWarn.classList.remove("hidden");
+    } else {
+      cloudWarn.classList.add("hidden");
+    }
+
     const pill = $("auth-sync-pill");
     const txt = $("auth-sync-text");
     if (Store.mode === "api") {
@@ -184,7 +208,7 @@
       txt.textContent = "Real-Time Cloud Sync Ready";
     } else {
       pill.className = "sync-pill local";
-      txt.textContent = "Local Browser Mode";
+      txt.textContent = Store.cloudError ? "Cloud Sync Offline (Local Fallback)" : "Local Browser Mode";
     }
   }
 
@@ -323,6 +347,16 @@
       txt.textContent = label;
     }
     if (detail) detail.innerHTML = detailHtml;
+
+    const appWarn = $("app-cloud-warning");
+    if (appWarn) {
+      if (Store.cloudError) {
+        appWarn.textContent = `⚠️ Cloud Sync Offline (${Store.cloudError}) — Entries are currently saving ONLY on this device and are NOT syncing across RMs/VP.`;
+        appWarn.classList.remove("hidden");
+      } else {
+        appWarn.classList.add("hidden");
+      }
+    }
 
     const showSample = isVP() && Store.state && Store.state.isSample && !Store.settings.bannerDismissed;
     $("sample-banner").classList.toggle("hidden", !showSample);
@@ -685,15 +719,26 @@
     wrap.appendChild(row);
   }
 
+  let lastAutoAttendeeCount = 1;
+
   function syncAttendeeCountFromRows() {
     const rows = Array.from($("mf-attendee-rows").querySelectorAll(".attendee-row"));
     const filled = rows.filter((r) => r.querySelector(".att-name-input").value.trim().length > 0).length;
     const countInput = $("mf-count");
-    if (filled > Number(countInput.value || 0)) countInput.value = filled;
+    const curVal = Number(countInput.value || 0);
+    if (filled > curVal || curVal === lastAutoAttendeeCount) {
+      const nextCount = Math.max(1, filled);
+      countInput.value = nextCount;
+      lastAutoAttendeeCount = nextCount;
+    }
   }
 
   async function handleMilestoneFormSubmit(e) {
     e.preventDefault();
+    const form = $("milestone-form");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn && submitBtn.disabled) return;
+
     const rmName = isRM() ? currentRmName() : $("mf-rm").value;
     let brokerId = $("mf-broker").value;
     const code = $("mf-milestone-code").value;
@@ -710,10 +755,29 @@
     if (!count || count < 1) return showToast("Number of Attendees must be at least 1.", "error");
     if (!evidence) return showToast("Completion Evidence / Visit Log Reference is mandatory per SOP.", "error");
 
+    const attendees = [];
+    let invalidMob = false;
+    $("mf-attendee-rows").querySelectorAll(".attendee-row").forEach((r) => {
+      const n = r.querySelector(".att-name-input").value.trim();
+      const m = r.querySelector(".att-mobile-input").value.trim();
+      if (m && !isValidMobile(m)) invalidMob = true;
+      if (n || m) attendees.push({ name: n || "(Unnamed)", mobile: m || "—" });
+    });
+    if (invalidMob) return showToast("Please enter a valid 10-digit mobile number in the Attendance Register.", "error");
+
+    if (brokerId === "__NEW__") {
+      const newName = $("mf-new-name").value.trim();
+      if (!newName) return showToast("Please enter the new Broker Company Name.", "error");
+      const dup = (Store.state.brokers || []).find((b) => b.companyName.toLowerCase() === newName.toLowerCase());
+      if (dup) return showToast(`"${newName}" is already registered under ${dup.rmName}. Select it from the dropdown instead.`, "error");
+    }
+
+    const origLabel = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Saving..."; }
+
     try {
       if (brokerId === "__NEW__") {
         const newName = $("mf-new-name").value.trim();
-        if (!newName) return showToast("Please enter the new Broker Company Name.", "error");
         const newBroker = TD.normalizeBroker({
           id: TD.uid("brk"),
           rmName,
@@ -724,13 +788,6 @@
         await Store.dispatch("UPSERT_BROKER", { broker: newBroker });
         brokerId = newBroker.id;
       }
-
-      const attendees = [];
-      $("mf-attendee-rows").querySelectorAll(".attendee-row").forEach((r) => {
-        const n = r.querySelector(".att-name-input").value.trim();
-        const m = r.querySelector(".att-mobile-input").value.trim();
-        if (n || m) attendees.push({ name: n || "(Unnamed)", mobile: m || "—" });
-      });
 
       await Store.dispatch("LOG_MILESTONE", {
         brokerId,
@@ -748,6 +805,7 @@
       $("mf-milestone-code").value = "";
       $("mf-evidence").value = "";
       $("mf-count").value = "1";
+      lastAutoAttendeeCount = 1;
       $("mf-next-date").value = "";
       $("mf-remarks").value = "";
       $("mf-new-name").value = "";
@@ -764,6 +822,8 @@
       updateSyncStatusUI();
     } catch (err) {
       showToast(err.message || "Failed to save entry.", "error");
+    } finally {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = origLabel; }
     }
   }
 
@@ -804,6 +864,7 @@
     });
 
     TD.MILESTONE_CODES.forEach((c) => { $("dr-count-" + c).value = todayCounts[c]; });
+    $("dr-total-channel-partners").value = rmBrokers.length;
     $("dr-total-attendees").value = todayAttendees;
     $("dr-fully-trained").value = fullyTrained;
     $("dr-pending").value = pending;
@@ -831,6 +892,10 @@
 
   async function handleDailyReportSubmit(e) {
     e.preventDefault();
+    const form = $("daily-report-form");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn && submitBtn.disabled) return;
+
     const date = $("dr-date").value;
     const rmName = isRM() ? currentRmName() : $("dr-rm").value;
     const signature = $("dr-signature").value.trim();
@@ -839,6 +904,7 @@
     if (!rmName) return showToast("Please select RM Name.", "error");
     if (!signature) return showToast("Please enter RM Signature (Full Name).", "error");
 
+    const alreadyExists = (Store.state.dailyReports || []).some((d) => d.rmName === rmName && d.date === date);
     const counts = {};
     TD.MILESTONE_CODES.forEach((c) => { counts[c] = Number($("dr-count-" + c).value) || 0; });
 
@@ -851,11 +917,15 @@
       if (brokerCompany) followUps.push({ brokerCompany, pendingMilestones, nextDate, remarks });
     });
 
+    const origLabel = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Submitting..."; }
+
     try {
       await Store.dispatch("SUBMIT_DAILY", {
         report: {
           date,
           rmName,
+          totalChannelPartners: Number($("dr-total-channel-partners").value) || 0,
           newContacted: Number($("dr-new-contacted").value) || 0,
           counts,
           totalAttendees: Number($("dr-total-attendees").value) || 0,
@@ -866,27 +936,38 @@
           signature
         }
       });
-      showToast(`Daily RM Report for ${rmName} (${date}) submitted!`, "success");
+      showToast(
+        alreadyExists
+          ? `Updated Daily RM Report for ${rmName} (${date})!`
+          : `Daily RM Report for ${rmName} (${date}) submitted!`,
+        "success"
+      );
       $("dr-remarks").value = "";
       $("dr-new-contacted").value = "0";
       updateSyncStatusUI();
     } catch (err) {
       showToast(err.message || "Failed to submit daily report.", "error");
+    } finally {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = origLabel; }
     }
   }
 
   /* ---------- Form Tab 3: Register Assigned Brokers ---------- */
   async function handleNewBrokerSubmit(e) {
     e.preventDefault();
+    const form = $("new-broker-form");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn && submitBtn.disabled) return;
+
     const rmName = isRM() ? currentRmName() : $("nb-rm").value;
     const companyName = $("nb-name").value.trim();
     if (!rmName || !companyName) return showToast("RM Name and Broker Company Name are required.", "error");
 
-    const exists = Store.state.brokers.some(
-      (b) => b.companyName.toLowerCase() === companyName.toLowerCase() && b.rmName === rmName
-    );
-    if (exists) return showToast(`${companyName} is already assigned to ${rmName}.`, "error");
+    const exists = Store.state.brokers.some((b) => b.companyName.toLowerCase() === companyName.toLowerCase());
+    if (exists) return showToast(`${companyName} is already registered.`, "error");
 
+    const origLabel = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Registering..."; }
     try {
       const broker = TD.normalizeBroker({
         id: TD.uid("brk"),
@@ -904,6 +985,8 @@
       updateSyncStatusUI();
     } catch (err) {
       showToast(err.message || "Failed to register broker.", "error");
+    } finally {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = origLabel; }
     }
   }
 
@@ -963,7 +1046,16 @@
     const tbody = $("master-matrix-tbody");
 
     if (brokers.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="13" class="center" style="padding:28px;color:#64748b;">No matching broker companies found.</td></tr>`;
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="13" class="center" style="padding:32px;color:#64748b;">
+            <div style="margin-bottom:10px;">No broker companies registered yet${isRM() ? ` under <strong>${esc(currentRmName())}</strong>` : ""}.</div>
+            <button type="button" class="btn btn-primary btn-sm" id="empty-register-broker-btn">+ Register New Broker Company</button>
+          </td>
+        </tr>
+      `;
+      const emptyBtn = $("empty-register-broker-btn");
+      if (emptyBtn) emptyBtn.addEventListener("click", openRegisterBrokerModal);
     } else {
       tbody.innerHTML = brokers.map((b, idx) => {
         const sc = TD.getBrokerScore(b);
@@ -1030,6 +1122,84 @@
     `;
   }
 
+  function openRegisterBrokerModal() {
+    const lockedRm = isRM() ? currentRmName() : "";
+    const rmFieldHtml = isRM()
+      ? `<div class="field"><label>Responsible RM Name</label><input type="text" id="rb-rm-fixed" value="${esc(lockedRm)}" disabled /></div>`
+      : `<div class="field"><label>Responsible RM Name <span class="req">*</span></label><select id="rb-rm">${getAllRms().map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join("")}</select></div>`;
+
+    const bodyHtml = `
+      <p class="field-hint mb-12">Register a new broker company directly into your Broker Matrix (starts at <strong>0/6 PENDING</strong>; you can then click any <strong>✗</strong> cell to log Milestones A–F).</p>
+      ${rmFieldHtml}
+      <div class="field">
+        <label for="rb-name">Broker Company Name <span class="req">*</span></label>
+        <input type="text" id="rb-name" placeholder="e.g., Skyline Properties LLP" autofocus />
+      </div>
+      <div class="form-row-2">
+        <div class="field">
+          <label for="rb-contact">Primary Contact Person</label>
+          <input type="text" id="rb-contact" placeholder="e.g., Vikram Mehta" />
+        </div>
+        <div class="field">
+          <label for="rb-phone">Contact Mobile / Email</label>
+          <input type="text" id="rb-phone" placeholder="e.g., 98711XXXXX" />
+        </div>
+      </div>
+      <div class="form-row-2">
+        <div class="field">
+          <label for="rb-next-date">Next Planned Training / Visit Date</label>
+          <input type="date" id="rb-next-date" />
+        </div>
+        <div class="field">
+          <label for="rb-remarks">Remarks (Optional)</label>
+          <input type="text" id="rb-remarks" placeholder="Initial notes or orientation status" />
+        </div>
+      </div>
+    `;
+    const footerHtml = `
+      <button type="button" class="btn btn-outline btn-sm" id="rb-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="rb-save">✓ Register Broker Company</button>
+    `;
+    openModal("Register New Broker Company", bodyHtml, footerHtml);
+    $("rb-cancel").addEventListener("click", closeModal);
+    const saveBroker = async () => {
+      const rmName = isRM() ? currentRmName() : ($("rb-rm").value || "");
+      const companyName = $("rb-name").value.trim();
+      if (!rmName) return showToast("Responsible RM Name is required.", "error");
+      if (!companyName) return showToast("Please enter Broker Company Name.", "error");
+
+      const exists = (Store.state.brokers || []).some(
+        (b) => b.companyName.toLowerCase() === companyName.toLowerCase() && b.rmName === rmName
+      );
+      if (exists) return showToast(`${companyName} is already registered under ${rmName}.`, "error");
+
+      const btn = $("rb-save");
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+      try {
+        const broker = TD.normalizeBroker({
+          id: TD.uid("brk"),
+          rmName,
+          companyName,
+          contactPerson: $("rb-contact").value.trim(),
+          contactDetails: $("rb-phone").value.trim(),
+          nextFollowUpDate: $("rb-next-date").value || "",
+          remarks: $("rb-remarks").value.trim()
+        });
+        await Store.dispatch("UPSERT_BROKER", { broker });
+        closeModal();
+        showToast(`${companyName} registered under ${rmName} (0/6 PENDING)!`, "success");
+        renderCurrentView();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "✓ Register Broker Company";
+        showToast(err.message || "Failed to register broker.", "error");
+      }
+    };
+    $("rb-save").addEventListener("click", saveBroker);
+    $("rb-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveBroker(); } });
+  }
+
   function openQuickMilestoneModal(brokerId, code) {
     const broker = Store.state.brokers.find((b) => b.id === brokerId);
     const ms = TD.MILESTONES.find((m) => m.code === code);
@@ -1067,6 +1237,9 @@
       }
       const attName = $("qm-att-name").value.trim();
       const attMob = $("qm-att-mobile").value.trim();
+      if (attMob && !isValidMobile(attMob)) {
+        return showToast("Please enter a valid 10-digit attendee mobile number.", "error");
+      }
       const attendees = attName ? [{ name: attName, mobile: attMob || "—" }] : [];
 
       try {
@@ -1089,9 +1262,12 @@
     const data = broker.milestones[code];
     const sessionsHtml = (data.sessions || []).map((s, i) => `
       <div style="border:1px solid var(--border);border-radius:9px;padding:11px;margin-bottom:10px;background:var(--surface-subtle);">
-        <div style="display:flex;justify-content:space-between;font-weight:700;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:700;">
           <span>Session #${i + 1} &bull; ${esc(s.date)}</span>
-          <span class="badge badge-complete">${s.count} attendee(s)</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="badge badge-complete">${s.count} attendee(s)</span>
+            ${isVP() ? `<button type="button" class="btn btn-danger-outline btn-xs" data-del-session="${esc(s.id)}">Remove</button>` : ""}
+          </div>
         </div>
         <div style="font-size:12.5px;color:#475569;margin-top:4px;">Evidence: <strong>${esc(s.evidence)}</strong></div>
         ${s.remarks ? `<div style="font-size:12px;color:#64748b;margin-top:2px;">Remarks: ${esc(s.remarks)}</div>` : ""}
@@ -1118,6 +1294,64 @@
     $("md-add-another").addEventListener("click", () => {
       closeModal();
       openQuickMilestoneModal(broker.id, code);
+    });
+    $("modal-body").querySelectorAll("[data-del-session]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Remove this milestone session? If it's the only session, this milestone will revert to PENDING.")) return;
+        try {
+          await Store.dispatch("DELETE_MILESTONE_SESSION", { brokerId: broker.id, code, sessionId: btn.dataset.delSession });
+          closeModal();
+          showToast(`Removed session from Milestone ${code}.`, "success");
+          renderCurrentView();
+        } catch (err) {
+          showToast(err.message || "Failed to remove session.", "error");
+        }
+      });
+    });
+  }
+
+  function openEditBrokerModal(brokerId) {
+    const b = Store.state.brokers.find((x) => x.id === brokerId);
+    if (!b) return;
+    const bodyHtml = `
+      <div class="field">
+        <label for="eb-name">Broker Company Name <span class="req">*</span></label>
+        <input type="text" id="eb-name" value="${esc(b.companyName)}" ${isRM() ? "disabled" : ""} />
+        ${isRM() ? `<div class="field-hint">Only VP Sales can rename a broker company; you can edit contact &amp; follow-up details below.</div>` : ""}
+      </div>
+      <div class="form-row-2">
+        <div class="field"><label for="eb-contact">Primary Contact Person</label><input type="text" id="eb-contact" value="${esc(b.contactPerson || "")}" /></div>
+        <div class="field"><label for="eb-phone">Contact Mobile / Email</label><input type="text" id="eb-phone" value="${esc(b.contactDetails || "")}" /></div>
+      </div>
+      <div class="form-row-2">
+        <div class="field"><label for="eb-next-date">Next Planned Follow-up Date</label><input type="date" id="eb-next-date" value="${esc(b.nextFollowUpDate || "")}" /></div>
+        <div class="field"><label for="eb-remarks">Remarks</label><input type="text" id="eb-remarks" value="${esc(b.remarks || "")}" /></div>
+      </div>
+    `;
+    const footerHtml = `
+      <button type="button" class="btn btn-outline btn-sm" id="eb-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="eb-save">Save Changes</button>
+    `;
+    openModal(`Edit Broker Details — ${b.companyName}`, bodyHtml, footerHtml);
+    $("eb-cancel").addEventListener("click", closeModal);
+    $("eb-save").addEventListener("click", async () => {
+      const companyName = isVP() ? $("eb-name").value.trim() : b.companyName;
+      if (!companyName) return showToast("Broker Company Name is required.", "error");
+      const updated = Object.assign({}, b, {
+        companyName,
+        contactPerson: $("eb-contact").value.trim(),
+        contactDetails: $("eb-phone").value.trim(),
+        nextFollowUpDate: $("eb-next-date").value || "",
+        remarks: $("eb-remarks").value.trim()
+      });
+      try {
+        await Store.dispatch("UPSERT_BROKER", { broker: updated });
+        closeModal();
+        showToast(`Updated ${companyName}!`, "success");
+        renderCurrentView();
+      } catch (err) {
+        showToast(err.message || "Update failed.", "error");
+      }
     });
   }
 
@@ -1167,13 +1401,18 @@
     const footerHtml = isVP()
       ? `
         <button class="btn btn-danger-outline btn-sm" id="bd-delete" style="margin-right:auto;">Delete Broker</button>
+        <button class="btn btn-outline btn-sm" id="bd-edit">✏️ Edit Details</button>
         <button class="btn btn-outline btn-sm" id="bd-reassign">⇄ Reassign RM</button>
         <button class="btn btn-primary btn-sm" id="bd-close">Close</button>
       `
-      : `<button class="btn btn-primary btn-sm" id="bd-close">Close</button>`;
+      : `
+        <button class="btn btn-outline btn-sm" id="bd-edit">✏️ Edit Details</button>
+        <button class="btn btn-primary btn-sm" id="bd-close">Close</button>
+      `;
 
     openModal(`${b.companyName} — Master Training Record`, bodyHtml, footerHtml);
     $("bd-close").addEventListener("click", closeModal);
+    $("bd-edit").addEventListener("click", () => { closeModal(); openEditBrokerModal(b.id); });
     if (isVP()) {
       $("bd-reassign").addEventListener("click", () => { closeModal(); openReassignRMModal(b.id); });
       $("bd-delete").addEventListener("click", async () => {
@@ -1310,7 +1549,7 @@
 
     const tbody = $("daily-reports-tbody");
     if (reports.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="14" class="center" style="padding:24px;color:#64748b;">No daily RM reports submitted yet.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="15" class="center" style="padding:24px;color:#64748b;">No daily RM reports submitted yet.</td></tr>`;
       return;
     }
 
@@ -1318,6 +1557,7 @@
       <tr>
         <td><strong>${esc(d.date)}</strong></td>
         <td><strong>${esc(d.rmName)}</strong></td>
+        <td class="num"><strong>${d.totalChannelPartners || 0}</strong></td>
         <td class="num">${d.newContacted || 0}</td>
         <td class="num">${(d.counts && d.counts.A) || 0}</td>
         <td class="num">${(d.counts && d.counts.B) || 0}</td>
@@ -1361,6 +1601,7 @@
       <table class="data-table compact-table mb-16">
         <thead><tr><th>Daily Activity / Achievement</th><th class="num">Today's Count</th></tr></thead>
         <tbody>
+          <tr><td><strong>Total channel partners</strong></td><td class="num"><strong>${d.totalChannelPartners || 0}</strong></td></tr>
           <tr><td>New broker companies contacted</td><td class="num"><strong>${d.newContacted || 0}</strong></td></tr>
           <tr><td>Milestone A (Current PPT)</td><td class="num">${(d.counts && d.counts.A) || 0}</td></tr>
           <tr><td>Milestone B (New PPT)</td><td class="num">${(d.counts && d.counts.B) || 0}</td></tr>
@@ -1411,6 +1652,7 @@
             <div class="roster-meta">Login username: <code>${esc(u.username)}</code> &bull; ${count} broker(s) assigned</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-xs" data-rename-rm="${esc(u.id)}" data-rm-label="${esc(u.rmName)}">✏️ Rename</button>
             <button class="btn btn-outline btn-xs" data-reset-pw="${esc(u.id)}" data-rm-label="${esc(u.rmName)}">🔑 Reset PW</button>
             <button class="btn btn-outline btn-xs" data-toggle-user="${esc(u.id)}" data-next-active="${u.active ? "0" : "1"}">${u.active ? "Disable" : "Enable"}</button>
             <button class="btn btn-danger-outline btn-xs" data-delete-user="${esc(u.id)}" ${count > 0 ? 'disabled title="Reassign brokers first" style="opacity:0.45;cursor:not-allowed;"' : ""}>Delete</button>
@@ -1418,6 +1660,32 @@
         </div>
       `;
     }).join("");
+
+    list.querySelectorAll("[data-rename-rm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const uid = btn.dataset.renameRm;
+        const oldLabel = btn.dataset.rmLabel;
+        openModal(
+          `Rename RM — ${oldLabel}`,
+          `<div class="field"><label>New RM Display Name <span class="req">*</span></label><input type="text" id="rename-rm-val" value="${esc(oldLabel)}" /><div class="field-hint">Updates all assigned brokers and daily reports for this RM automatically.</div></div>`,
+          `<button class="btn btn-outline btn-sm" id="rn-cancel">Cancel</button><button class="btn btn-primary btn-sm" id="rn-save">Rename RM</button>`
+        );
+        $("rn-cancel").addEventListener("click", closeModal);
+        $("rn-save").addEventListener("click", async () => {
+          const newRmName = $("rename-rm-val").value.trim();
+          if (!newRmName || newRmName === oldLabel) return closeModal();
+          try {
+            await Store.dispatch("RENAME_RM_USER", { userId: uid, newRmName });
+            closeModal();
+            showToast(`Renamed ${oldLabel} → ${newRmName}!`, "success");
+            renderSettingsView();
+            renderAllDropdowns();
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        });
+      });
+    });
 
     list.querySelectorAll("[data-reset-pw]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1487,6 +1755,11 @@
         const modalOpen = !$("modal-overlay").classList.contains("hidden");
         if (!modalOpen && currentView !== "submit-form" && currentView !== "settings") {
           renderCurrentView();
+        } else if (!modalOpen && currentView === "submit-form") {
+          const activeTag = document.activeElement ? document.activeElement.tagName : "";
+          if (!["INPUT", "TEXTAREA", "SELECT"].includes(activeTag)) {
+            refreshMilestoneFormBrokers();
+          }
         }
       }
     } catch (e) { /* ignore transient hiccup */ }
@@ -1606,6 +1879,7 @@
     $("bulk-add-btn").addEventListener("click", handleBulkAddBrokers);
 
     // Master Matrix
+    $("matrix-register-broker-btn").addEventListener("click", openRegisterBrokerModal);
     $("matrix-add-btn").addEventListener("click", () => setView("submit-form"));
     $("matrix-search").addEventListener("input", renderMasterMatrix);
     $("matrix-rm-filter").addEventListener("change", renderMasterMatrix);
@@ -1686,9 +1960,9 @@
     $("dr-export-csv").addEventListener("click", () => {
       Exp.downloadCSV(
         `Daily_RM_Reports_${TD.todayISO()}.csv`,
-        ["Date", "RM Name", "New Contacted", "A", "B", "C", "D", "E", "F", "Total Attendees", "6/6 Done", "Pending", "Remarks", "Signature"],
+        ["Date", "RM Name", "Total Channel Partners", "New Contacted", "A", "B", "C", "D", "E", "F", "Total Attendees", "6/6 Done", "Pending", "Remarks", "Signature"],
         (Store.state.dailyReports || []).map((d) => [
-          d.date, d.rmName, d.newContacted || 0,
+          d.date, d.rmName, d.totalChannelPartners || 0, d.newContacted || 0,
           (d.counts && d.counts.A) || 0, (d.counts && d.counts.B) || 0, (d.counts && d.counts.C) || 0,
           (d.counts && d.counts.D) || 0, (d.counts && d.counts.E) || 0, (d.counts && d.counts.F) || 0,
           d.totalAttendees || 0, d.fullyTrainedCount || 0, d.pendingCount || 0, d.remarks || "", d.signature || ""

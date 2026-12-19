@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Broker Training &amp; Project Familiarisation Tracker — RM &amp; VP Portals</title>
-  <link rel="stylesheet" href="./styles.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
 </head>
 <body>
   <!-- =========================================================
@@ -36,6 +36,9 @@
         <h1 id="auth-portal-heading">RM User Login</h1>
         <p id="auth-portal-desc">Sign in to submit your assigned broker trainings (A–F), attendance &amp; daily reports. Your workspace is strictly isolated to your own brokers.</p>
       </div>
+
+      <!-- Cloud Sync Offline Warning Banner (shown only if cloud API fails with 500/503) -->
+      <div id="auth-cloud-warning" class="auth-error hidden" style="margin-bottom:14px;"></div>
 
       <!-- Login Form -->
       <form id="login-form" class="auth-form" autocomplete="on" novalidate>
@@ -139,11 +142,14 @@
     <header class="mobile-topbar">
       <button id="mobile-menu-btn" class="icon-btn" aria-label="Toggle menu">☰</button>
       <div class="mobile-brand" id="mobile-brand-title">Broker Training Tracker</div>
-      <button id="mobile-logout-btn" class="btn btn-outline btn-xs" style="color:#fff;border-color:rgba(255,255,255,0.28);">Sign Out</button>
+      <button id="mobile-logout-btn" class="btn btn-outline btn-xs" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Sign Out</button>
     </header>
 
     <!-- Main Content Area -->
     <main class="main-content">
+      <!-- Cloud Sync Offline Warning Banner -->
+      <div id="app-cloud-warning" class="auth-error hidden" style="margin-bottom:16px;"></div>
+
       <!-- RM Isolation Banner (shown only to RM users) -->
       <div id="rm-scope-banner" class="rm-scope-banner hidden">
         <div>
@@ -275,32 +281,6 @@
               </div>
             </div>
             <div id="vp-pending-watchlist" class="watchlist"></div>
-          </div>
-        </div>
-
-        <div class="card signoff-card">
-          <div class="card-header">
-            <h3>Management Review &amp; Sign-Off</h3>
-          </div>
-          <div class="signoff-grid">
-            <div class="signoff-box">
-              <div class="signoff-role">Prepared by (RM)</div>
-              <div class="signoff-line">Name: ___________________________</div>
-              <div class="signoff-line">Signature: _______________________</div>
-              <div class="signoff-line">Date: ___________________________</div>
-            </div>
-            <div class="signoff-box">
-              <div class="signoff-role">Reviewed by (Project Head)</div>
-              <div class="signoff-line">Name: ___________________________</div>
-              <div class="signoff-line">Signature: _______________________</div>
-              <div class="signoff-line">Date: ___________________________</div>
-            </div>
-            <div class="signoff-box">
-              <div class="signoff-role">Approved by (VP Sales)</div>
-              <div class="signoff-line">Name: ___________________________</div>
-              <div class="signoff-line">Signature: _______________________</div>
-              <div class="signoff-line">Date: ___________________________</div>
-            </div>
           </div>
         </div>
       </section>
@@ -448,6 +428,7 @@
                     </tr>
                   </thead>
                   <tbody>
+                    <tr><td><strong>Total channel partners</strong></td><td><input type="number" id="dr-total-channel-partners" min="0" value="0" class="table-num-input" /></td></tr>
                     <tr><td>New broker companies contacted</td><td><input type="number" id="dr-new-contacted" min="0" value="0" class="table-num-input" /></td></tr>
                     <tr><td>Broker companies completing Milestone A (Current PPT)</td><td><input type="number" id="dr-count-A" min="0" value="0" class="table-num-input" /></td></tr>
                     <tr><td>Broker companies completing Milestone B (New PPT)</td><td><input type="number" id="dr-count-B" min="0" value="0" class="table-num-input" /></td></tr>
@@ -559,7 +540,8 @@
             <p class="subtitle" id="matrix-page-sub">One row per broker company mapped to its responsible RM. Click any ✗ cell to record completion, or ✓ to view evidence.</p>
           </div>
           <div class="header-actions">
-            <button id="matrix-add-btn" class="btn btn-primary btn-sm">+ Log Milestone / Add Broker</button>
+            <button id="matrix-register-broker-btn" class="btn btn-primary btn-sm">+ Register New Broker</button>
+            <button id="matrix-add-btn" class="btn btn-outline btn-sm">+ Log Milestone</button>
             <button id="matrix-export-csv" class="btn btn-outline btn-sm">📥 Export CSV</button>
           </div>
         </div>
@@ -718,6 +700,7 @@
                 <tr>
                   <th>Date</th>
                   <th>RM Name</th>
+                  <th class="num">Total Channel Partners</th>
                   <th class="num">New Contacted</th>
                   <th class="num">A</th>
                   <th class="num">B</th>
@@ -862,9 +845,12 @@
   <!-- Toast Notification -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./data.js?v=2"></script>
-  <script src="./charts.js?v=2"></script>
-  <script src="./export.js?v=2"></script>
-  <script src="./app.js?v=2"></script>
+  <!-- App Credit Footer -->
+  <footer class="app-credit-footer" aria-label="Author credit">Made by Atul</footer>
+
+  <script src="./data.js?v=6"></script>
+  <script src="./charts.js?v=6"></script>
+  <script src="./export.js?v=6"></script>
+  <script src="./app.js?v=6"></script>
 </body>
 </html>

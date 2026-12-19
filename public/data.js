@@ -154,12 +154,18 @@
     return `${y}-${m}-${day}`;
   }
 
+  const DEFAULT_RM_NAMES = [
+    "UTTAM", "DIVYA", "ANKUR", "LOKESH", "GAUTAM", "ASHWIN",
+    "TANYA", "MEENAKSHI", "SHEEBA", "SHIVAM", "PRASHANT", "NEHA", "JENNY"
+  ];
+
   function createDefaultUsers() {
     return [
       { id: "usr_vp", role: "vp", username: "vp", displayName: "VP Sales", rmName: "", passwordHash: hashPassword("vp@2026"), active: true },
-      { id: "usr_rm1", role: "rm", username: "rm1", displayName: "RM 1", rmName: "RM 1", passwordHash: hashPassword("rm1@123"), active: true },
-      { id: "usr_rm2", role: "rm", username: "rm2", displayName: "RM 2", rmName: "RM 2", passwordHash: hashPassword("rm2@123"), active: true },
-      { id: "usr_rm3", role: "rm", username: "rm3", displayName: "RM 3", rmName: "RM 3", passwordHash: hashPassword("rm3@123"), active: true }
+      ...DEFAULT_RM_NAMES.map((name) => {
+        const u = name.toLowerCase();
+        return { id: `usr_${u}`, role: "rm", username: u, displayName: name, rmName: name, passwordHash: hashPassword(`${u}@123`), active: true };
+      })
     ];
   }
 
@@ -390,14 +396,23 @@
     }));
   }
 
+  function deriveActiveRms(users, brokers) {
+    const set = new Set();
+    (users || []).forEach((u) => { if (u.role === "rm" && u.rmName) set.add(u.rmName); });
+    (brokers || []).forEach((b) => { if (b.rmName) set.add(b.rmName); });
+    return Array.from(set);
+  }
+
   function scopeStateForUser(fullState, user) {
     if (!fullState || !user) return null;
     if (user.role === "vp") {
+      const brokers = (fullState.brokers || []).map(normalizeBroker);
+      const users = stripSecrets(fullState.users);
       return {
         isSample: Boolean(fullState.isSample),
-        rms: fullState.rms || [],
-        users: stripSecrets(fullState.users),
-        brokers: (fullState.brokers || []).map(normalizeBroker),
+        rms: deriveActiveRms(users, brokers),
+        users,
+        brokers,
         dailyReports: fullState.dailyReports || [],
         updatedAt: fullState.updatedAt || new Date().toISOString()
       };
@@ -511,7 +526,12 @@
 
     const completionPct = totalAssigned > 0 ? Math.round((fullyTrained / totalAssigned) * 100) : 0;
 
-    const rmSet = new Set(state.rms || []);
+    const rmSet = new Set();
+    if (Array.isArray(state.users) && state.users.some((u) => u.role === "rm")) {
+      state.users.forEach((u) => { if (u.role === "rm" && u.rmName) rmSet.add(u.rmName); });
+    } else {
+      (state.rms || []).forEach((r) => { if (r) rmSet.add(r); });
+    }
     allBrokers.forEach((b) => { if (b.rmName) rmSet.add(b.rmName); });
     const rmNames = Array.from(rmSet).filter((name) => !rmFilter || rmFilter === "ALL" || name === rmFilter);
 
@@ -569,6 +589,8 @@
   /* ---------- Role-Aware Storage & Cloud Sync Engine ---------- */
   const TrackerStore = {
     mode: "local", // "api" | "local"
+    showDemoCreds: false,
+    cloudError: "",
     session: null, // { token, user: { id, role, username, displayName, rmName } }
     state: null,   // Scoped state for logged-in user
     settings: { bannerDismissed: false },
@@ -596,7 +618,7 @@
           }
           parsed.brokers = Array.isArray(parsed.brokers) ? parsed.brokers.map(normalizeBroker) : [];
           parsed.dailyReports = Array.isArray(parsed.dailyReports) ? parsed.dailyReports : [];
-          parsed.rms = Array.isArray(parsed.rms) && parsed.rms.length ? parsed.rms : ["RM 1", "RM 2", "RM 3"];
+          parsed.rms = Array.isArray(parsed.rms) ? parsed.rms : [];
           return parsed;
         }
       } catch (e) { /* ignore */ }
@@ -628,10 +650,11 @@
 
     async probeBackend() {
       this.loadSettings();
+      this.cloudError = "";
       if (window.location.protocol === "http:" || window.location.protocol === "https:") {
         try {
           const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 2500);
+          const timer = setTimeout(() => ctrl.abort(), 3000);
           const res = await fetch("/api/tracker?ping=1", {
             headers: { Accept: "application/json" },
             signal: ctrl.signal
@@ -641,13 +664,23 @@
             const payload = await res.json();
             if (payload && payload.ok) {
               this.mode = "api";
+              this.showDemoCreds = Boolean(payload.showDemoCreds);
               return true;
             }
+          } else if (res.status >= 500) {
+            const errBody = await res.json().catch(() => ({}));
+            this.cloudError = errBody.error || `Cloud sync API returned HTTP ${res.status}.`;
           }
-        } catch (e) { /* fall back to local */ }
+        } catch (e) {
+          if (window.location.protocol === "https:") {
+            this.cloudError = "Unable to reach cloud sync API (/api/tracker).";
+          }
+        }
       }
       this.mode = "local";
-      this.loadFullLocalDb();
+      const db = this.loadFullLocalDb();
+      const vp = (db.users || []).find((u) => u.role === "vp");
+      this.showDemoCreds = Boolean(db.isSample && vp && vp.passwordHash === hashPassword("vp@2026"));
       return false;
     },
 
@@ -780,9 +813,9 @@
 
       // Strict role guard
       const vpOnlyActions = [
-        "REPLACE_ALL", "REASSIGN_BROKER", "DELETE_BROKER", "UPDATE_RMS",
-        "MERGE_IMPORT", "CREATE_RM_USER", "UPDATE_RM_PASSWORD",
-        "TOGGLE_USER_ACTIVE", "DELETE_RM_USER", "UPDATE_VP_CREDENTIALS"
+        "REPLACE_ALL", "REASSIGN_BROKER", "DELETE_BROKER", "DELETE_MILESTONE_SESSION",
+        "UPDATE_RMS", "MERGE_IMPORT", "CREATE_RM_USER", "RENAME_RM_USER",
+        "UPDATE_RM_PASSWORD", "TOGGLE_USER_ACTIVE", "DELETE_RM_USER", "UPDATE_VP_CREDENTIALS"
       ];
       if (vpOnlyActions.includes(type) && !isVP) {
         throw new Error("Permission denied: VP access required.");
@@ -796,7 +829,10 @@
 
       if (type === "UPSERT_BROKER") {
         const b = normalizeBroker(payload.broker);
+        if (!b.companyName) throw new Error("Broker Company Name is required.");
         if (isRM) b.rmName = user.rmName; // Force RM ownership
+        const dup = next.brokers.find((x) => x.id !== b.id && x.companyName.toLowerCase() === b.companyName.toLowerCase());
+        if (dup) throw new Error(`"${b.companyName}" is already registered under ${dup.rmName}. Each broker company can only be mapped to one RM.`);
         const idx = next.brokers.findIndex((x) => x.id === b.id);
         if (idx >= 0) {
           if (isRM && next.brokers[idx].rmName !== user.rmName) throw new Error("Cannot edit another RM's broker.");
@@ -812,10 +848,9 @@
       if (type === "BULK_ADD_BROKERS") {
         (payload.brokers || []).forEach((raw) => {
           const b = normalizeBroker(raw);
+          if (!b.companyName) return;
           if (isRM) b.rmName = user.rmName;
-          const dup = next.brokers.find(
-            (x) => x.companyName.toLowerCase() === b.companyName.toLowerCase() && x.rmName === b.rmName
-          );
+          const dup = next.brokers.find((x) => x.companyName.toLowerCase() === b.companyName.toLowerCase());
           if (!dup) next.brokers.push(b);
           if (b.rmName && !next.rms.includes(b.rmName)) next.rms.push(b.rmName);
         });
@@ -844,15 +879,42 @@
         return next;
       }
 
+      if (type === "DELETE_MILESTONE_SESSION") {
+        const { brokerId, code, sessionId } = payload;
+        const broker = next.brokers.find((x) => x.id === brokerId);
+        if (!broker) throw new Error("Broker not found.");
+        const ms = broker.milestones[code];
+        if (ms && Array.isArray(ms.sessions)) {
+          ms.sessions = ms.sessions.filter((s) => s.id !== sessionId);
+          if (ms.sessions.length === 0) {
+            broker.milestones[code] = { completed: false, date: "", attendeeCount: 0, evidence: "", remarks: "", sessions: [] };
+          } else {
+            const latest = ms.sessions[ms.sessions.length - 1];
+            ms.completed = true;
+            ms.date = latest.date || "";
+            ms.evidence = latest.evidence || "";
+            ms.attendeeCount = ms.sessions.reduce((sum, s) => sum + (Number(s.count) || 0), 0);
+          }
+          broker.updatedAt = new Date().toISOString();
+        }
+        return next;
+      }
+
       if (type === "SUBMIT_DAILY") {
-        const report = Object.assign({ id: uid("dr"), createdAt: new Date().toISOString() }, payload.report);
-        if (isRM) report.rmName = user.rmName;
-        next.dailyReports.unshift(report);
+        const rmName = isRM ? user.rmName : payload.report.rmName;
+        const dt = payload.report.date;
+        const existingIdx = next.dailyReports.findIndex((d) => d.rmName === rmName && d.date === dt);
+        const report = Object.assign(
+          { id: existingIdx >= 0 ? next.dailyReports[existingIdx].id : uid("dr"), createdAt: existingIdx >= 0 ? next.dailyReports[existingIdx].createdAt : new Date().toISOString() },
+          payload.report,
+          { rmName, updatedAt: new Date().toISOString() }
+        );
+        if (existingIdx >= 0) next.dailyReports[existingIdx] = report;
+        else next.dailyReports.unshift(report);
+        next.dailyReports.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
         (report.followUps || []).forEach((fu) => {
           if (fu.brokerCompany && fu.nextDate) {
-            const match = next.brokers.find(
-              (b) => b.rmName === report.rmName && b.companyName.toLowerCase() === fu.brokerCompany.toLowerCase()
-            );
+            const match = next.brokers.find((b) => b.rmName === rmName && b.companyName.toLowerCase() === fu.brokerCompany.toLowerCase());
             if (match) {
               match.nextFollowUpDate = fu.nextDate;
               if (fu.remarks) match.remarks = fu.remarks;
@@ -892,16 +954,31 @@
         if (next.users.some((u) => u.username.toLowerCase() === username)) {
           throw new Error(`Username "${username}" already exists.`);
         }
+        if (next.users.some((u) => u.role === "rm" && (u.rmName || "").trim().toLowerCase() === rmName.toLowerCase())) {
+          throw new Error(`An RM account named "${rmName}" already exists (names are case-insensitive).`);
+        }
         next.users.push({
-          id: uid("usr"),
-          role: "rm",
-          username,
-          displayName: rmName,
-          rmName,
-          passwordHash: hashPassword(password),
-          active: true
+          id: uid("usr"), role: "rm", username, displayName: rmName, rmName,
+          passwordHash: hashPassword(password), active: true
         });
         if (!next.rms.includes(rmName)) next.rms.push(rmName);
+        return next;
+      }
+
+      if (type === "RENAME_RM_USER") {
+        const u = next.users.find((x) => x.id === payload.userId && x.role === "rm");
+        if (!u) throw new Error("RM account not found.");
+        const newName = (payload.newRmName || "").trim();
+        if (!newName) throw new Error("New RM Name is required.");
+        if (next.users.some((x) => x.id !== u.id && x.role === "rm" && (x.rmName || "").trim().toLowerCase() === newName.toLowerCase())) {
+          throw new Error(`RM "${newName}" already exists.`);
+        }
+        const oldName = u.rmName;
+        u.rmName = newName;
+        u.displayName = newName;
+        next.rms = next.rms.map((r) => (r === oldName ? newName : r));
+        next.brokers.forEach((b) => { if (b.rmName === oldName) b.rmName = newName; });
+        next.dailyReports.forEach((d) => { if (d.rmName === oldName) d.rmName = newName; });
         return next;
       }
 
@@ -941,6 +1018,7 @@
         if (payload.password && String(payload.password).length >= 4) {
           vp.passwordHash = hashPassword(payload.password);
         }
+        next.isSample = false;
         return next;
       }
 

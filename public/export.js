@@ -124,7 +124,7 @@
 
     // Sheet 3: RM Daily Reporting
     const s3Rows = [
-      { _style: "Header", cells: ["Date", "RM Name", "New Contacted", "Milestone A", "Milestone B", "Milestone C", "Milestone D", "Milestone E", "Milestone F", "Total Attendees", "6/6 Completed", "Pending Count", "Pending Follow-ups", "RM Remarks", "RM Signature"] }
+      { _style: "Header", cells: ["Date", "RM Name", "Total Channel Partners", "New Contacted", "Milestone A", "Milestone B", "Milestone C", "Milestone D", "Milestone E", "Milestone F", "Total Attendees", "6/6 Completed", "Pending Count", "Pending Follow-ups", "RM Remarks", "RM Signature"] }
     ];
     (state.dailyReports || []).forEach((dr) => {
       const fuText = (dr.followUps || [])
@@ -133,6 +133,7 @@
       s3Rows.push([
         dr.date,
         dr.rmName,
+        Number(dr.totalChannelPartners) || 0,
         Number(dr.newContacted) || 0,
         Number(dr.counts && dr.counts.A) || 0,
         Number(dr.counts && dr.counts.B) || 0,
