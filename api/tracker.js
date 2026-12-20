@@ -10,6 +10,11 @@ const BROKER_PREFIX = "tracker/v2/brokers/";
 const DAILY_PREFIX = "tracker/v2/daily/";
 const LEGACY_STATE_PREFIX = "tracker/state";
 
+const DEFAULT_RM_NAMES = [
+  "UTTAM", "DIVYA", "ANKUR", "LOKESH", "GAUTAM", "ASHWIN",
+  "TANYA", "MEENAKSHI", "SHEEBA", "SHIVAM", "PRASHANT", "NEHA", "JENNY"
+];
+
 function nowISO() {
   return new Date().toISOString();
 }
@@ -19,7 +24,12 @@ function hashPassword(password) {
 }
 
 function getSigningSecret() {
-  return process.env.TRACKER_AUTH_SECRET || process.env.BLOB_READ_WRITE_TOKEN || "bt_fallback_signing_key_v2";
+  return (
+    process.env.TRACKER_AUTH_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.BLOB_READ_WRITE_TOKEN ||
+    "bt_fallback_signing_key_v2"
+  );
 }
 
 function getEncryptionKey() {
@@ -42,7 +52,7 @@ function encryptJson(obj) {
 
 function decryptJson(rawObj) {
   if (!rawObj || typeof rawObj !== "object") return null;
-  if (rawObj.enc !== "aes-256-gcm") return rawObj; // Backwards-compatible with legacy unencrypted JSON
+  if (rawObj.enc !== "aes-256-gcm") return rawObj;
   const decipher = crypto.createDecipheriv("aes-256-gcm", getEncryptionKey(), Buffer.from(rawObj.iv, "base64"));
   decipher.setAuthTag(Buffer.from(rawObj.tag, "base64"));
   const decrypted = Buffer.concat([decipher.update(Buffer.from(rawObj.data, "base64")), decipher.final()]);
@@ -79,11 +89,6 @@ function verifyToken(token) {
   }
 }
 
-const DEFAULT_RM_NAMES = [
-  "UTTAM", "DIVYA", "ANKUR", "LOKESH", "GAUTAM", "ASHWIN",
-  "TANYA", "MEENAKSHI", "SHEEBA", "SHIVAM", "PRASHANT", "NEHA", "JENNY"
-];
-
 function createDefaultUsers() {
   return [
     { id: "usr_vp", role: "vp", username: "vp", displayName: "VP Sales", rmName: "", passwordHash: hashPassword("vp@2026"), active: true },
@@ -94,15 +99,14 @@ function createDefaultUsers() {
   ];
 }
 
-function createInitialSampleDb() {
-  const ts = nowISO();
+function createInitialDb() {
   return {
     isSample: false,
     users: createDefaultUsers(),
     rms: [...DEFAULT_RM_NAMES],
     brokers: [],
     dailyReports: [],
-    updatedAt: ts
+    updatedAt: nowISO()
   };
 }
 
@@ -110,115 +114,25 @@ function safeKey(str) {
   return String(str || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
 }
 
-/* ---------- Per-Entity Encrypted Vercel Blob Store ---------- */
-async function listAllBlobs(prefix) {
-  const all = [];
-  let cursor;
-  do {
-    const page = await list({ prefix, cursor, limit: 1000 });
-    all.push(...(page.blobs || []));
-    cursor = page.hasMore ? page.cursor : undefined;
-  } while (cursor);
-  return all;
+function makeErr(msg, status) {
+  const err = new Error(msg);
+  err.status = status || 400;
+  return err;
 }
 
-async function fetchBlobJson(url) {
-  const resp = await fetch(url, { cache: "no-store" });
-  if (!resp.ok) return null;
-  const raw = await resp.json();
-  return decryptJson(raw);
-}
-
-async function putEncryptedEntity(prefixFolder, entityKey, obj) {
-  const folder = `${prefixFolder}${safeKey(entityKey)}/`;
-  const oldBlobs = await listAllBlobs(folder);
-  await put(`${folder}v.json`, encryptJson(obj), {
-    access: "public",
-    addRandomSuffix: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 0
-  });
-  if (oldBlobs.length > 0) {
-    await del(oldBlobs.map((b) => b.url)).catch(() => {});
+function recalcMilestone(ms) {
+  const sessions = Array.isArray(ms.sessions) ? ms.sessions : [];
+  if (sessions.length === 0) {
+    return { completed: false, date: "", attendeeCount: 0, evidence: "", remarks: "", sessions: [] };
   }
-}
-
-async function deleteEntityFolder(prefixFolder, entityKey) {
-  const oldBlobs = await listAllBlobs(`${prefixFolder}${safeKey(entityKey)}/`);
-  if (oldBlobs.length > 0) {
-    await del(oldBlobs.map((b) => b.url)).catch(() => {});
-  }
-}
-
-function latestPerFolder(blobs, basePrefix) {
-  const byFolder = new Map();
-  for (const b of blobs) {
-    const rel = b.pathname.slice(basePrefix.length);
-    const folder = rel.split("/")[0];
-    if (!folder) continue;
-    const prev = byFolder.get(folder);
-    if (!prev || new Date(b.uploadedAt).getTime() > new Date(prev.uploadedAt).getTime()) {
-      byFolder.set(folder, b);
-    }
-  }
-  return Array.from(byFolder.values());
-}
-
-async function persistFullDb(db) {
-  const meta = { isSample: Boolean(db.isSample), users: db.users, rms: db.rms, updatedAt: db.updatedAt || nowISO() };
-  await putEncryptedEntity(META_PREFIX, "core", meta);
-  await Promise.all([
-    ...(db.brokers || []).map((b) => putEncryptedEntity(BROKER_PREFIX, b.id, b)),
-    ...(db.dailyReports || []).map((d) => putEncryptedEntity(DAILY_PREFIX, d.id, d))
-  ]);
-}
-
-async function readOrSeedDb() {
-  const [metaBlobs, brokerBlobs, dailyBlobs] = await Promise.all([
-    listAllBlobs(META_PREFIX),
-    listAllBlobs(BROKER_PREFIX),
-    listAllBlobs(DAILY_PREFIX)
-  ]);
-
-  const latestMeta = latestPerFolder(metaBlobs, META_PREFIX)[0];
-  if (!latestMeta) {
-    // Check if legacy single-blob state exists and migrate transparently
-    const legacyBlobs = await listAllBlobs(LEGACY_STATE_PREFIX);
-    let seedDb;
-    if (legacyBlobs.length > 0) {
-      legacyBlobs.sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
-      seedDb = (await fetchBlobJson(legacyBlobs[0].url)) || createInitialSampleDb();
-      if (!Array.isArray(seedDb.users) || !seedDb.users.length) seedDb.users = createDefaultUsers();
-      await persistFullDb(seedDb);
-      await del(legacyBlobs.map((b) => b.url)).catch(() => {});
-    } else {
-      seedDb = createInitialSampleDb();
-      await persistFullDb(seedDb);
-    }
-    return seedDb;
-  }
-
-  const meta = (await fetchBlobJson(latestMeta.url)) || { isSample: false, users: createDefaultUsers(), rms: ["RM 1", "RM 2", "RM 3"], updatedAt: nowISO() };
-  if (!Array.isArray(meta.users) || meta.users.length === 0) meta.users = createDefaultUsers();
-
-  const latestBrokers = latestPerFolder(brokerBlobs, BROKER_PREFIX);
-  const latestDaily = latestPerFolder(dailyBlobs, DAILY_PREFIX);
-
-  const [brokers, dailyReports] = await Promise.all([
-    Promise.all(latestBrokers.map((b) => fetchBlobJson(b.url))),
-    Promise.all(latestDaily.map((d) => fetchBlobJson(d.url)))
-  ]);
-
-  const cleanBrokers = brokers.filter(Boolean).sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
-  const cleanDaily = dailyReports.filter(Boolean).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-
+  const latest = sessions[sessions.length - 1];
   return {
-    isSample: Boolean(meta.isSample),
-    users: meta.users,
-    rms: Array.isArray(meta.rms) ? meta.rms : [],
-    brokers: cleanBrokers,
-    dailyReports: cleanDaily,
-    updatedAt: meta.updatedAt || nowISO()
+    completed: true,
+    date: latest.date || "",
+    evidence: latest.evidence || "",
+    remarks: latest.remarks || ms.remarks || "",
+    attendeeCount: sessions.reduce((sum, s) => sum + (Number(s.count) || 0), 0),
+    sessions
   };
 }
 
@@ -269,29 +183,343 @@ function getAuthUser(req, db) {
   return user;
 }
 
-function recalcMilestone(ms) {
-  const sessions = Array.isArray(ms.sessions) ? ms.sessions : [];
-  if (sessions.length === 0) {
-    return { completed: false, date: "", attendeeCount: 0, evidence: "", remarks: "", sessions: [] };
+/* =========================================================================
+   BACKEND ADAPTER A: SUPABASE POSTGRESQL (FREE TIER — ZERO EXTRA DEPS)
+   Activates automatically when SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY are set
+   ========================================================================= */
+function hasSupabase() {
+  return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+async function sbReq(path, { method = "GET", body, prefer } = {}) {
+  const base = process.env.SUPABASE_URL.replace(/\/+$/, "");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const headers = {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    Accept: "application/json"
+  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (prefer) headers["Prefer"] = prefer;
+
+  const res = await fetch(`${base}/rest/v1/${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    cache: "no-store"
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    let parsedMsg = errText;
+    try { parsedMsg = JSON.parse(errText).message || errText; } catch {}
+    throw makeErr(`Supabase error (${res.status}): ${parsedMsg}`, res.status >= 400 && res.status < 500 ? 400 : 500);
   }
-  const latest = sessions[sessions.length - 1];
+  const txt = await res.text();
+  return txt ? JSON.parse(txt) : null;
+}
+
+function userToRow(u) {
   return {
-    completed: true,
-    date: latest.date || "",
-    evidence: latest.evidence || "",
-    remarks: latest.remarks || ms.remarks || "",
-    attendeeCount: sessions.reduce((sum, s) => sum + (Number(s.count) || 0), 0),
-    sessions
+    id: u.id,
+    role: u.role,
+    username: u.username,
+    display_name: u.displayName,
+    rm_name: u.rmName || "",
+    password_hash: u.passwordHash,
+    active: u.active !== false,
+    updated_at: nowISO()
   };
 }
 
-function makeErr(msg, status) {
-  const err = new Error(msg);
-  err.status = status || 400;
-  return err;
+function rowToUser(r) {
+  return {
+    id: r.id,
+    role: r.role,
+    username: r.username,
+    displayName: r.display_name,
+    rmName: r.rm_name || "",
+    passwordHash: r.password_hash,
+    active: r.active !== false
+  };
 }
 
-async function applyAndPersist(db, user, type, payload = {}) {
+function brokerToRow(b) {
+  return {
+    id: b.id,
+    rm_name: b.rmName || "",
+    company_name: b.companyName || "",
+    contact_person: b.contactPerson || "",
+    contact_details: b.contactDetails || "",
+    next_follow_up_date: b.nextFollowUpDate || "",
+    remarks: b.remarks || "",
+    milestones: b.milestones || {},
+    reassignment_log: Array.isArray(b.reassignmentLog) ? b.reassignmentLog : [],
+    created_at: b.createdAt || nowISO(),
+    updated_at: b.updatedAt || nowISO()
+  };
+}
+
+function rowToBroker(r) {
+  return {
+    id: r.id,
+    rmName: r.rm_name || "",
+    companyName: r.company_name || "",
+    contactPerson: r.contact_person || "",
+    contactDetails: r.contact_details || "",
+    nextFollowUpDate: r.next_follow_up_date || "",
+    remarks: r.remarks || "",
+    milestones: r.milestones || {},
+    reassignmentLog: Array.isArray(r.reassignment_log) ? r.reassignment_log : [],
+    createdAt: r.created_at || nowISO(),
+    updatedAt: r.updated_at || nowISO()
+  };
+}
+
+function dailyToRow(d) {
+  return {
+    id: d.id,
+    report_date: d.date,
+    rm_name: d.rmName,
+    total_channel_partners: Number(d.totalChannelPartners) || 0,
+    new_contacted: Number(d.newContacted) || 0,
+    counts: d.counts || { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0 },
+    total_attendees: Number(d.totalAttendees) || 0,
+    fully_trained_count: Number(d.fullyTrainedCount) || 0,
+    pending_count: Number(d.pendingCount) || 0,
+    follow_ups: Array.isArray(d.followUps) ? d.followUps : [],
+    remarks: d.remarks || "",
+    signature: d.signature || "",
+    created_at: d.createdAt || nowISO(),
+    updated_at: d.updatedAt || nowISO()
+  };
+}
+
+function rowToDaily(r) {
+  return {
+    id: r.id,
+    date: r.report_date,
+    rmName: r.rm_name,
+    totalChannelPartners: Number(r.total_channel_partners) || 0,
+    newContacted: Number(r.new_contacted) || 0,
+    counts: r.counts || { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0 },
+    totalAttendees: Number(r.total_attendees) || 0,
+    fullyTrainedCount: Number(r.fully_trained_count) || 0,
+    pendingCount: Number(r.pending_count) || 0,
+    followUps: Array.isArray(r.follow_ups) ? r.follow_ups : [],
+    remarks: r.remarks || "",
+    signature: r.signature || "",
+    createdAt: r.created_at || nowISO(),
+    updatedAt: r.updated_at || nowISO()
+  };
+}
+
+const SupabaseAdapter = {
+  mode: "supabase-postgres",
+
+  async readOrSeedDb() {
+    let [uRows, bRows, dRows] = await Promise.all([
+      sbReq("tracker_users?select=*&order=created_at.asc"),
+      sbReq("tracker_brokers?select=*&order=created_at.asc"),
+      sbReq("tracker_daily_reports?select=*&order=report_date.desc")
+    ]);
+
+    if (!Array.isArray(uRows) || uRows.length === 0) {
+      const defaults = createDefaultUsers();
+      await sbReq("tracker_users", {
+        method: "POST",
+        body: defaults.map(userToRow),
+        prefer: "resolution=merge-duplicates"
+      });
+      uRows = await sbReq("tracker_users?select=*&order=created_at.asc");
+    }
+
+    const users = (uRows || []).map(rowToUser);
+    const brokers = (bRows || []).map(rowToBroker);
+    const dailyReports = (dRows || []).map(rowToDaily);
+    const latestTs = [
+      ...brokers.map((b) => b.updatedAt || ""),
+      ...dailyReports.map((d) => d.updatedAt || "")
+    ].sort().pop() || nowISO();
+
+    return {
+      isSample: false,
+      users,
+      rms: deriveActiveRms(users, brokers),
+      brokers,
+      dailyReports,
+      updatedAt: latestTs
+    };
+  },
+
+  async saveUser(u) {
+    await sbReq("tracker_users?on_conflict=id", {
+      method: "POST",
+      body: userToRow(u),
+      prefer: "resolution=merge-duplicates"
+    });
+  },
+
+  async deleteUser(userId) {
+    await sbReq(`tracker_users?id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" });
+  },
+
+  async saveBrokers(listBrokers) {
+    if (!listBrokers.length) return;
+    await sbReq("tracker_brokers?on_conflict=id", {
+      method: "POST",
+      body: listBrokers.map(brokerToRow),
+      prefer: "resolution=merge-duplicates"
+    });
+  },
+
+  async deleteBroker(brokerId) {
+    await sbReq(`tracker_brokers?id=eq.${encodeURIComponent(brokerId)}`, { method: "DELETE" });
+  },
+
+  async saveDailyReports(listReports) {
+    if (!listReports.length) return;
+    await sbReq("tracker_daily_reports?on_conflict=id", {
+      method: "POST",
+      body: listReports.map(dailyToRow),
+      prefer: "resolution=merge-duplicates"
+    });
+  },
+
+  async clearBrokersAndDaily() {
+    await Promise.all([
+      sbReq("tracker_brokers?id=neq.__none__", { method: "DELETE" }),
+      sbReq("tracker_daily_reports?id=neq.__none__", { method: "DELETE" })
+    ]);
+  },
+
+  async saveMeta() {
+    // Metadata lives relationally in tracker_users — no extra meta row needed
+  }
+};
+
+/* =========================================================================
+   BACKEND ADAPTER B: ENCRYPTED PER-ENTITY VERCEL BLOB (FALLBACK)
+   ========================================================================= */
+async function listAllBlobs(prefix) {
+  const all = [];
+  let cursor;
+  do {
+    const page = await list({ prefix, cursor, limit: 1000 });
+    all.push(...(page.blobs || []));
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor);
+  return all;
+}
+
+async function fetchBlobJson(url) {
+  const resp = await fetch(url, { cache: "no-store" });
+  if (!resp.ok) return null;
+  return decryptJson(await resp.json());
+}
+
+async function putEncryptedEntity(prefixFolder, entityKey, obj) {
+  const folder = `${prefixFolder}${safeKey(entityKey)}/`;
+  const oldBlobs = await listAllBlobs(folder);
+  await put(`${folder}v.json`, encryptJson(obj), {
+    access: "public",
+    addRandomSuffix: true,
+    contentType: "application/json",
+    cacheControlMaxAge: 0
+  });
+  if (oldBlobs.length > 0) await del(oldBlobs.map((b) => b.url)).catch(() => {});
+}
+
+async function deleteEntityFolder(prefixFolder, entityKey) {
+  const oldBlobs = await listAllBlobs(`${prefixFolder}${safeKey(entityKey)}/`);
+  if (oldBlobs.length > 0) await del(oldBlobs.map((b) => b.url)).catch(() => {});
+}
+
+function latestPerFolder(blobs, basePrefix) {
+  const byFolder = new Map();
+  for (const b of blobs) {
+    const folder = b.pathname.slice(basePrefix.length).split("/")[0];
+    if (!folder) continue;
+    const prev = byFolder.get(folder);
+    if (!prev || new Date(b.uploadedAt).getTime() > new Date(prev.uploadedAt).getTime()) {
+      byFolder.set(folder, b);
+    }
+  }
+  return Array.from(byFolder.values());
+}
+
+const VercelBlobAdapter = {
+  mode: "vercel-blob",
+
+  async readOrSeedDb() {
+    const [metaBlobs, brokerBlobs, dailyBlobs] = await Promise.all([
+      listAllBlobs(META_PREFIX),
+      listAllBlobs(BROKER_PREFIX),
+      listAllBlobs(DAILY_PREFIX)
+    ]);
+
+    const latestMeta = latestPerFolder(metaBlobs, META_PREFIX)[0];
+    if (!latestMeta) {
+      const legacyBlobs = await listAllBlobs(LEGACY_STATE_PREFIX);
+      let seedDb;
+      if (legacyBlobs.length > 0) {
+        legacyBlobs.sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+        seedDb = (await fetchBlobJson(legacyBlobs[0].url)) || createInitialDb();
+        if (!Array.isArray(seedDb.users) || !seedDb.users.length) seedDb.users = createDefaultUsers();
+        await this.saveMeta(seedDb);
+        await this.saveBrokers(seedDb.brokers || []);
+        await this.saveDailyReports(seedDb.dailyReports || []);
+        await del(legacyBlobs.map((b) => b.url)).catch(() => {});
+      } else {
+        seedDb = createInitialDb();
+        await this.saveMeta(seedDb);
+      }
+      return seedDb;
+    }
+
+    const meta = (await fetchBlobJson(latestMeta.url)) || createInitialDb();
+    if (!Array.isArray(meta.users) || meta.users.length === 0) meta.users = createDefaultUsers();
+
+    const [brokers, dailyReports] = await Promise.all([
+      Promise.all(latestPerFolder(brokerBlobs, BROKER_PREFIX).map((b) => fetchBlobJson(b.url))),
+      Promise.all(latestPerFolder(dailyBlobs, DAILY_PREFIX).map((d) => fetchBlobJson(d.url)))
+    ]);
+
+    return {
+      isSample: Boolean(meta.isSample),
+      users: meta.users,
+      rms: Array.isArray(meta.rms) ? meta.rms : [],
+      brokers: brokers.filter(Boolean).sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "")),
+      dailyReports: dailyReports.filter(Boolean).sort((a, b) => (b.date || "").localeCompare(a.date || "")),
+      updatedAt: meta.updatedAt || nowISO()
+    };
+  },
+
+  async saveMeta(db) {
+    await putEncryptedEntity(META_PREFIX, "core", {
+      isSample: Boolean(db.isSample), users: db.users, rms: db.rms, updatedAt: db.updatedAt || nowISO()
+    });
+  },
+
+  async saveUser(_u, db) { await this.saveMeta(db); },
+  async deleteUser(_uid, db) { await this.saveMeta(db); },
+  async saveBrokers(listBrokers) {
+    await Promise.all(listBrokers.map((b) => putEncryptedEntity(BROKER_PREFIX, b.id, b)));
+  },
+  async deleteBroker(brokerId) { await deleteEntityFolder(BROKER_PREFIX, brokerId); },
+  async saveDailyReports(listReports) {
+    await Promise.all(listReports.map((d) => putEncryptedEntity(DAILY_PREFIX, d.id, d)));
+  },
+  async clearBrokersAndDaily() {
+    const [bBlobs, dBlobs] = await Promise.all([listAllBlobs(BROKER_PREFIX), listAllBlobs(DAILY_PREFIX)]);
+    const urls = [...bBlobs, ...dBlobs].map((x) => x.url);
+    if (urls.length) await del(urls).catch(() => {});
+  }
+};
+
+/* =========================================================================
+   UNIFIED ROLE-ISOLATED BUSINESS ACTIONS
+   ========================================================================= */
+async function applyAndPersist(adapter, db, user, type, payload = {}) {
   const isVP = user.role === "vp";
   const isRM = user.role === "rm";
   const ts = nowISO();
@@ -303,25 +531,19 @@ async function applyAndPersist(db, user, type, payload = {}) {
   ];
   if (vpOnly.includes(type) && !isVP) throw makeErr("Forbidden: VP access required.", 403);
 
-  const saveMeta = async () => {
-    db.updatedAt = ts;
-    await putEncryptedEntity(META_PREFIX, "core", {
-      isSample: Boolean(db.isSample), users: db.users, rms: db.rms, updatedAt: db.updatedAt
-    });
-  };
+  db.updatedAt = ts;
 
   if (type === "REPLACE_ALL" && payload.state) {
-    const oldBrokerBlobs = await listAllBlobs(BROKER_PREFIX);
-    const oldDailyBlobs = await listAllBlobs(DAILY_PREFIX);
-    const toDelete = [...oldBrokerBlobs, ...oldDailyBlobs].map((b) => b.url);
-    if (toDelete.length) await del(toDelete).catch(() => {});
-
+    await adapter.clearBrokersAndDaily();
     db.isSample = Boolean(payload.state.isSample);
-    db.rms = Array.isArray(payload.state.rms) && payload.state.rms.length ? payload.state.rms : db.rms;
     db.brokers = Array.isArray(payload.state.brokers) ? payload.state.brokers : [];
     db.dailyReports = Array.isArray(payload.state.dailyReports) ? payload.state.dailyReports : [];
-    db.updatedAt = ts;
-    await persistFullDb(db);
+    db.rms = deriveActiveRms(db.users, db.brokers);
+    await Promise.all([
+      adapter.saveBrokers(db.brokers),
+      adapter.saveDailyReports(db.dailyReports),
+      adapter.saveMeta(db)
+    ]);
     return db;
   }
 
@@ -331,12 +553,10 @@ async function applyAndPersist(db, user, type, payload = {}) {
     if (!b.companyName) throw makeErr("Broker Company Name is required.");
     if (isRM) b.rmName = user.rmName;
 
-    const idx = db.brokers.findIndex((x) => x.id === b.id);
     const dup = db.brokers.find((x) => x.id !== b.id && (x.companyName || "").trim().toLowerCase() === b.companyName.toLowerCase());
-    if (dup) {
-      throw makeErr(`"${b.companyName}" is already registered under ${dup.rmName}. Each broker company can only be mapped to one RM.`);
-    }
+    if (dup) throw makeErr(`"${b.companyName}" is already registered under ${dup.rmName}. Each broker company can only be mapped to one RM.`);
 
+    const idx = db.brokers.findIndex((x) => x.id === b.id);
     if (idx >= 0) {
       if (isRM && db.brokers[idx].rmName !== user.rmName) throw makeErr("Forbidden: Cannot edit another RM's broker.", 403);
       b.updatedAt = ts;
@@ -346,10 +566,9 @@ async function applyAndPersist(db, user, type, payload = {}) {
       b.updatedAt = ts;
       db.brokers.push(b);
     }
-    if (b.rmName && !db.rms.includes(b.rmName)) db.rms.push(b.rmName);
     db.isSample = false;
-    await putEncryptedEntity(BROKER_PREFIX, b.id, b);
-    await saveMeta();
+    db.rms = deriveActiveRms(db.users, db.brokers);
+    await Promise.all([adapter.saveBrokers([b]), adapter.saveMeta(db)]);
     return db;
   }
 
@@ -360,17 +579,15 @@ async function applyAndPersist(db, user, type, payload = {}) {
       b.companyName = String(b.companyName || "").trim();
       if (!b.companyName) continue;
       if (isRM) b.rmName = user.rmName;
-      const dup = db.brokers.find((x) => (x.companyName || "").trim().toLowerCase() === b.companyName.toLowerCase());
-      if (dup) continue;
+      if (db.brokers.some((x) => (x.companyName || "").trim().toLowerCase() === b.companyName.toLowerCase())) continue;
       b.createdAt = ts;
       b.updatedAt = ts;
       db.brokers.push(b);
       added.push(b);
-      if (b.rmName && !db.rms.includes(b.rmName)) db.rms.push(b.rmName);
     }
     db.isSample = false;
-    await Promise.all(added.map((b) => putEncryptedEntity(BROKER_PREFIX, b.id, b)));
-    await saveMeta();
+    db.rms = deriveActiveRms(db.users, db.brokers);
+    await Promise.all([adapter.saveBrokers(added), adapter.saveMeta(db)]);
     return db;
   }
 
@@ -386,8 +603,7 @@ async function applyAndPersist(db, user, type, payload = {}) {
     if (payload.brokerRemarks) broker.remarks = payload.brokerRemarks;
     broker.updatedAt = ts;
     db.isSample = false;
-    await putEncryptedEntity(BROKER_PREFIX, broker.id, broker);
-    await saveMeta();
+    await Promise.all([adapter.saveBrokers([broker]), adapter.saveMeta(db)]);
     return db;
   }
 
@@ -399,8 +615,7 @@ async function applyAndPersist(db, user, type, payload = {}) {
       ms.sessions = ms.sessions.filter((s) => s.id !== payload.sessionId);
       broker.milestones[payload.code] = recalcMilestone(ms);
       broker.updatedAt = ts;
-      await putEncryptedEntity(BROKER_PREFIX, broker.id, broker);
-      await saveMeta();
+      await Promise.all([adapter.saveBrokers([broker]), adapter.saveMeta(db)]);
     }
     return db;
   }
@@ -435,10 +650,10 @@ async function applyAndPersist(db, user, type, payload = {}) {
     });
     db.isSample = false;
     await Promise.all([
-      putEncryptedEntity(DAILY_PREFIX, rep.id, rep),
-      ...touchedBrokers.map((b) => putEncryptedEntity(BROKER_PREFIX, b.id, b))
+      adapter.saveDailyReports([rep]),
+      adapter.saveBrokers(touchedBrokers),
+      adapter.saveMeta(db)
     ]);
-    await saveMeta();
     return db;
   }
 
@@ -450,17 +665,16 @@ async function applyAndPersist(db, user, type, payload = {}) {
     broker.reassignmentLog = broker.reassignmentLog || [];
     broker.reassignmentLog.push({ date: ts.slice(0, 10), from: prevRm, to: payload.newRm, approvedBy: payload.approvedBy || "", reason: payload.reason || "" });
     broker.updatedAt = ts;
-    if (payload.newRm && !db.rms.includes(payload.newRm)) db.rms.push(payload.newRm);
     db.isSample = false;
-    await putEncryptedEntity(BROKER_PREFIX, broker.id, broker);
-    await saveMeta();
+    db.rms = deriveActiveRms(db.users, db.brokers);
+    await Promise.all([adapter.saveBrokers([broker]), adapter.saveMeta(db)]);
     return db;
   }
 
   if (type === "DELETE_BROKER" && payload.brokerId) {
     db.brokers = db.brokers.filter((x) => x.id !== payload.brokerId);
-    await deleteEntityFolder(BROKER_PREFIX, payload.brokerId);
-    await saveMeta();
+    db.rms = deriveActiveRms(db.users, db.brokers);
+    await Promise.all([adapter.deleteBroker(payload.brokerId), adapter.saveMeta(db)]);
     return db;
   }
 
@@ -473,9 +687,10 @@ async function applyAndPersist(db, user, type, payload = {}) {
     if (db.users.some((u) => u.role === "rm" && (u.rmName || "").trim().toLowerCase() === rmName.toLowerCase())) {
       throw makeErr(`An RM account named "${rmName}" already exists (names are case-insensitive).`);
     }
-    db.users.push({ id: `usr_${Date.now().toString(36)}`, role: "rm", username, displayName: rmName, rmName, passwordHash: hashPassword(password), active: true });
-    if (!db.rms.includes(rmName)) db.rms.push(rmName);
-    await saveMeta();
+    const newUser = { id: `usr_${Date.now().toString(36)}`, role: "rm", username, displayName: rmName, rmName, passwordHash: hashPassword(password), active: true };
+    db.users.push(newUser);
+    db.rms = deriveActiveRms(db.users, db.brokers);
+    await adapter.saveUser(newUser, db);
     return db;
   }
 
@@ -490,16 +705,16 @@ async function applyAndPersist(db, user, type, payload = {}) {
     const oldName = u.rmName;
     u.rmName = newName;
     u.displayName = newName;
-    db.rms = db.rms.map((r) => (r === oldName ? newName : r));
     const changedBrokers = [];
     const changedDaily = [];
     db.brokers.forEach((b) => { if (b.rmName === oldName) { b.rmName = newName; b.updatedAt = ts; changedBrokers.push(b); } });
-    db.dailyReports.forEach((d) => { if (d.rmName === oldName) { d.rmName = newName; changedDaily.push(d); } });
+    db.dailyReports.forEach((d) => { if (d.rmName === oldName) { d.rmName = newName; d.updatedAt = ts; changedDaily.push(d); } });
+    db.rms = deriveActiveRms(db.users, db.brokers);
     await Promise.all([
-      ...changedBrokers.map((b) => putEncryptedEntity(BROKER_PREFIX, b.id, b)),
-      ...changedDaily.map((d) => putEncryptedEntity(DAILY_PREFIX, d.id, d))
+      adapter.saveUser(u, db),
+      adapter.saveBrokers(changedBrokers),
+      adapter.saveDailyReports(changedDaily)
     ]);
-    await saveMeta();
     return db;
   }
 
@@ -508,14 +723,16 @@ async function applyAndPersist(db, user, type, payload = {}) {
     if (!u) throw makeErr("RM account not found.", 404);
     if (!payload.password || String(payload.password).length < 4) throw makeErr("Password must be at least 4 characters.");
     u.passwordHash = hashPassword(payload.password);
-    await saveMeta();
+    await adapter.saveUser(u, db);
     return db;
   }
 
   if (type === "TOGGLE_USER_ACTIVE") {
     const u = db.users.find((x) => x.id === payload.userId && x.role === "rm");
-    if (u) u.active = Boolean(payload.active);
-    await saveMeta();
+    if (u) {
+      u.active = Boolean(payload.active);
+      await adapter.saveUser(u, db);
+    }
     return db;
   }
 
@@ -524,8 +741,8 @@ async function applyAndPersist(db, user, type, payload = {}) {
     if (u) {
       if (db.brokers.some((b) => b.rmName === u.rmName)) throw makeErr("Reassign this RM's brokers before deleting.");
       db.users = db.users.filter((x) => x.id !== payload.userId);
-      db.rms = db.rms.filter((r) => r !== u.rmName);
-      await saveMeta();
+      db.rms = deriveActiveRms(db.users, db.brokers);
+      await adapter.deleteUser(u.id, db);
     }
     return db;
   }
@@ -538,7 +755,7 @@ async function applyAndPersist(db, user, type, payload = {}) {
     vp.username = newUname;
     if (payload.password && String(payload.password).length >= 4) vp.passwordHash = hashPassword(payload.password);
     db.isSample = false;
-    await saveMeta();
+    await adapter.saveUser(vp, db);
     return db;
   }
 
@@ -546,7 +763,6 @@ async function applyAndPersist(db, user, type, payload = {}) {
     const inc = payload.state;
     const touchedBrokers = [];
     const touchedDaily = [];
-    (inc.rms || []).forEach((rm) => { if (rm && !db.rms.includes(rm)) db.rms.push(rm); });
     (inc.brokers || []).forEach((incB) => {
       const existing = db.brokers.find((b) => b.id === incB.id || (b.companyName || "").toLowerCase() === (incB.companyName || "").toLowerCase());
       if (!existing) {
@@ -566,11 +782,12 @@ async function applyAndPersist(db, user, type, payload = {}) {
       if (!knownDr.has(d.id)) { db.dailyReports.push(d); touchedDaily.push(d); }
     });
     db.isSample = false;
+    db.rms = deriveActiveRms(db.users, db.brokers);
     await Promise.all([
-      ...touchedBrokers.map((b) => putEncryptedEntity(BROKER_PREFIX, b.id, b)),
-      ...touchedDaily.map((d) => putEncryptedEntity(DAILY_PREFIX, d.id, d))
+      adapter.saveBrokers(touchedBrokers),
+      adapter.saveDailyReports(touchedDaily),
+      adapter.saveMeta(db)
     ]);
-    await saveMeta();
     return db;
   }
 
@@ -580,17 +797,27 @@ async function applyAndPersist(db, user, type, payload = {}) {
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store, max-age=0");
 
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    return res.status(503).json({ ok: false, error: "Vercel Blob storage not connected." });
+  const useSupabase = hasSupabase();
+  if (!useSupabase && !process.env.BLOB_READ_WRITE_TOKEN) {
+    return res.status(503).json({
+      ok: false,
+      error: "No cloud database configured. Connect Supabase (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY) or Vercel Blob."
+    });
   }
 
+  const adapter = useSupabase ? SupabaseAdapter : VercelBlobAdapter;
+
   try {
-    const db = await readOrSeedDb();
+    const db = await adapter.readOrSeedDb();
 
     if (req.method === "GET" && (req.query?.ping === "1" || String(req.url || "").includes("ping=1"))) {
       const vp = (db.users || []).find((u) => u.role === "vp");
       const hasDefaultVpPw = Boolean(vp && vp.passwordHash === hashPassword("vp@2026"));
-      return res.status(200).json({ ok: true, mode: "vercel-blob", showDemoCreds: Boolean(db.isSample && hasDefaultVpPw) });
+      return res.status(200).json({
+        ok: true,
+        mode: adapter.mode,
+        showDemoCreds: Boolean(db.isSample && hasDefaultVpPw)
+      });
     }
 
     if (req.method === "GET") {
@@ -629,7 +856,7 @@ export default async function handler(req, res) {
       const user = getAuthUser(req, db);
       if (!user) return res.status(401).json({ ok: false, error: "Session expired or invalid. Please sign in again." });
 
-      const updated = await applyAndPersist(db, user, type, payload);
+      const updated = await applyAndPersist(adapter, db, user, type, payload);
       const refreshedUser = updated.users.find((u) => u.id === user.id) || user;
       const respObj = { ok: true, user: stripSecrets([refreshedUser])[0], state: scopeStateForUser(updated, refreshedUser) };
       if (type === "UPDATE_VP_CREDENTIALS") respObj.token = signToken(refreshedUser);
