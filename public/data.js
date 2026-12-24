@@ -651,32 +651,50 @@
     async probeBackend() {
       this.loadSettings();
       this.cloudError = "";
-      if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 3000);
-          const res = await fetch("/api/tracker?ping=1", {
-            headers: { Accept: "application/json" },
-            signal: ctrl.signal
-          });
-          clearTimeout(timer);
-          if (res.ok) {
-            const payload = await res.json();
-            if (payload && payload.ok) {
-              this.mode = "api";
-              this.showDemoCreds = Boolean(payload.showDemoCreds);
-              return true;
+      const isHttps = window.location.protocol === "https:";
+      const isHttp = window.location.protocol === "http:" || isHttps;
+
+      if (isHttp) {
+        // Retry once with generous 12s timeout to handle serverless cold starts cleanly
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 12000);
+            const res = await fetch("/api/tracker?ping=1", {
+              headers: { Accept: "application/json" },
+              cache: "no-store",
+              signal: ctrl.signal
+            });
+            clearTimeout(timer);
+            if (res.ok) {
+              const payload = await res.json();
+              if (payload && payload.ok) {
+                this.mode = "api";
+                this.cloudError = "";
+                this.showDemoCreds = Boolean(payload.showDemoCreds);
+                return true;
+              }
+            } else if (res.status >= 400) {
+              const errBody = await res.json().catch(() => ({}));
+              this.cloudError = errBody.error || `Cloud sync API returned HTTP ${res.status}.`;
+              if (res.status === 404 && !isHttps) break; // static local server without API
             }
-          } else if (res.status >= 500) {
-            const errBody = await res.json().catch(() => ({}));
-            this.cloudError = errBody.error || `Cloud sync API returned HTTP ${res.status}.`;
-          }
-        } catch (e) {
-          if (window.location.protocol === "https:") {
-            this.cloudError = "Unable to reach cloud sync API (/api/tracker).";
+          } catch (e) {
+            if (attempt === 1 && isHttps) {
+              this.cloudError = "Slow network or server waking up — please tap Sign In or refresh to reconnect.";
+            }
           }
         }
+
+        // CRITICAL: On live HTTPS cloud deployments, NEVER silently fall back to localStorage!
+        // Always stay in API mode so RM entries never get trapped offline on their own phone.
+        if (isHttps) {
+          this.mode = "api";
+          this.showDemoCreds = false;
+          return false;
+        }
       }
+
       this.mode = "local";
       const db = this.loadFullLocalDb();
       const vp = (db.users || []).find((u) => u.role === "vp");
@@ -744,6 +762,7 @@
           }
           this.saveSession({ token: data.token, user: data.user });
           this.state = data.state;
+          this.cloudError = "";
           return { ok: true, user: data.user };
         } catch (e) {
           return { ok: false, error: "Unable to reach server. Please try again." };

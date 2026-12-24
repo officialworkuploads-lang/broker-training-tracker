@@ -171,12 +171,8 @@
       heading.textContent = "RM User Login";
       desc.textContent = "Sign in with your personal RM credentials to submit trainings (A–F) & daily reports. Strictly isolated to your own assigned brokers — zero access to VP or other RMs.";
       submitBtn.textContent = "Sign In to RM Portal";
-      userInp.placeholder = "e.g., rm1";
-      demoBody.innerHTML = `
-        <button type="button" class="demo-cred-chip" data-fill-cred="rm1|rm1@123"><strong>RM 1:</strong> rm1 / rm1@123</button>
-        <button type="button" class="demo-cred-chip" data-fill-cred="rm2|rm2@123"><strong>RM 2:</strong> rm2 / rm2@123</button>
-        <button type="button" class="demo-cred-chip" data-fill-cred="rm3|rm3@123"><strong>RM 3:</strong> rm3 / rm3@123</button>
-      `;
+      userInp.placeholder = "e.g., lokesh";
+      demoBody.innerHTML = "";
       // Never advertise VP portal link when opened via dedicated ?portal=rm link
       altLink.innerHTML = "";
     }
@@ -203,12 +199,15 @@
 
     const pill = $("auth-sync-pill");
     const txt = $("auth-sync-text");
-    if (Store.mode === "api") {
+    if (Store.mode === "api" && !Store.cloudError) {
       pill.className = "sync-pill live";
       txt.textContent = "Real-Time Cloud Sync Ready";
+    } else if (Store.mode === "api" && Store.cloudError) {
+      pill.className = "sync-pill local";
+      txt.textContent = "Reconnecting to Cloud...";
     } else {
       pill.className = "sync-pill local";
-      txt.textContent = Store.cloudError ? "Cloud Sync Offline (Local Fallback)" : "Local Browser Mode";
+      txt.textContent = "Local Browser Mode";
     }
   }
 
