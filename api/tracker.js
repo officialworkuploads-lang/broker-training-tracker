@@ -808,17 +808,17 @@ export default async function handler(req, res) {
   const adapter = useSupabase ? SupabaseAdapter : VercelBlobAdapter;
 
   try {
-    const db = await adapter.readOrSeedDb();
-
+    // Fast-path health ping: avoid scanning all brokers/daily_reports on cold start!
     if (req.method === "GET" && (req.query?.ping === "1" || String(req.url || "").includes("ping=1"))) {
-      const vp = (db.users || []).find((u) => u.role === "vp");
-      const hasDefaultVpPw = Boolean(vp && vp.passwordHash === hashPassword("vp@2026"));
-      return res.status(200).json({
-        ok: true,
-        mode: adapter.mode,
-        showDemoCreds: Boolean(db.isSample && hasDefaultVpPw)
-      });
+      if (useSupabase) {
+        // Ultra-fast 1-row permission/connectivity check
+        await sbReq("tracker_users?select=id&limit=1");
+        return res.status(200).json({ ok: true, mode: "supabase-postgres", showDemoCreds: false });
+      }
+      return res.status(200).json({ ok: true, mode: "vercel-blob", showDemoCreds: false });
     }
+
+    const db = await adapter.readOrSeedDb();
 
     if (req.method === "GET") {
       const user = getAuthUser(req, db);
