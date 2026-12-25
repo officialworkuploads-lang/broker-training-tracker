@@ -2019,6 +2019,31 @@
       Exp.exportJSONBackup(Store.state);
       showToast("Full JSON backup downloaded!", "success");
     });
+    const recoverBtn = $("settings-recover-blob");
+    if (recoverBtn) {
+      recoverBtn.addEventListener("click", async () => {
+        const orig = recoverBtn.textContent;
+        recoverBtn.disabled = true;
+        recoverBtn.textContent = "Recovering...";
+        try {
+          const before = (Store.state.brokers || []).length;
+          await Store.dispatch("IMPORT_LEGACY_BLOBS", {});
+          const after = (Store.state.brokers || []).length;
+          showToast(
+            after > before
+              ? `Recovered ${after - before} broker(s) from old Vercel Blob into Supabase!`
+              : "All recoverable Vercel Blob records are already in Supabase.",
+            "success"
+          );
+          renderCurrentView();
+        } catch (err) {
+          showToast(err.message || "Recovery failed.", "error");
+        } finally {
+          recoverBtn.disabled = false;
+          recoverBtn.textContent = orig;
+        }
+      });
+    }
     $("settings-import-json").addEventListener("change", (e) => {
       const file = e.target.files[0];
       if (!file) return;
