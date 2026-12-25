@@ -50,13 +50,18 @@ function encryptJson(obj) {
   });
 }
 
-function decryptJson(rawObj) {
+function decryptJsonWithSecret(rawObj, secretStr) {
   if (!rawObj || typeof rawObj !== "object") return null;
   if (rawObj.enc !== "aes-256-gcm") return rawObj;
-  const decipher = crypto.createDecipheriv("aes-256-gcm", getEncryptionKey(), Buffer.from(rawObj.iv, "base64"));
+  const key = crypto.createHash("sha256").update("bt_enc_v2:" + secretStr).digest();
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(rawObj.iv, "base64"));
   decipher.setAuthTag(Buffer.from(rawObj.tag, "base64"));
   const decrypted = Buffer.concat([decipher.update(Buffer.from(rawObj.data, "base64")), decipher.final()]);
   return JSON.parse(decrypted.toString("utf8"));
+}
+
+function decryptJson(rawObj) {
+  return decryptJsonWithSecret(rawObj, getSigningSecret());
 }
 
 function signToken(user) {
@@ -526,7 +531,7 @@ async function applyAndPersist(adapter, db, user, type, payload = {}) {
 
   const vpOnly = [
     "REPLACE_ALL", "REASSIGN_BROKER", "DELETE_BROKER", "DELETE_MILESTONE_SESSION",
-    "UPDATE_RMS", "MERGE_IMPORT", "CREATE_RM_USER", "RENAME_RM_USER",
+    "UPDATE_RMS", "MERGE_IMPORT", "IMPORT_LEGACY_BLOBS", "CREATE_RM_USER", "RENAME_RM_USER",
     "UPDATE_RM_PASSWORD", "TOGGLE_USER_ACTIVE", "DELETE_RM_USER", "UPDATE_VP_CREDENTIALS"
   ];
   if (vpOnly.includes(type) && !isVP) throw makeErr("Forbidden: VP access required.", 403);
@@ -756,6 +761,56 @@ async function applyAndPersist(adapter, db, user, type, payload = {}) {
     if (payload.password && String(payload.password).length >= 4) vp.passwordHash = hashPassword(payload.password);
     db.isSample = false;
     await adapter.saveUser(vp, db);
+    return db;
+  }
+
+  if (type === "IMPORT_LEGACY_BLOBS") {
+    const urls = Array.isArray(payload.urls) && payload.urls.length ? payload.urls : [
+      "https://xt1p82ye8yonluwi.public.blob.vercel-storage.com/tracker/v2/brokers/brk_mxu6b8x0_efefb/v-OCBCNPcVkmC9oiRji79XzrvTduiW3G.json",
+      "https://xt1p82ye8yonluwi.public.blob.vercel-storage.com/tracker/v2/brokers/brk_mxue4y8p_86zbh/v-J0imgGR1zyiX0bTfYw98oj3SH8usQQ.json"
+    ];
+    const candidateSecrets = [
+      process.env.TRACKER_AUTH_SECRET,
+      process.env.BLOB_READ_WRITE_TOKEN,
+      process.env.SUPABASE_SERVICE_ROLE_KEY,
+      "bt_fallback_signing_key_v2"
+    ].filter(Boolean);
+
+    const recovered = [];
+    const errors = [];
+    for (const u of urls) {
+      try {
+        const r = await fetch(u, { cache: "no-store" });
+        if (!r.ok) {
+          errors.push(`HTTP ${r.status} on ${u.split("/").slice(-2).join("/")}`);
+          continue;
+        }
+        const raw = await r.json();
+        let dec = null;
+        for (const sec of candidateSecrets) {
+          try { dec = decryptJsonWithSecret(raw, sec); break; } catch {}
+        }
+        if (dec && dec.companyName) {
+          const existing = db.brokers.find(
+            (b) => b.id === dec.id || (b.companyName || "").trim().toLowerCase() === dec.companyName.trim().toLowerCase()
+          );
+          if (!existing) {
+            db.brokers.push(dec);
+            recovered.push(dec);
+          }
+        } else {
+          errors.push(`Could not decrypt ${u.split("/").slice(-2).join("/")}`);
+        }
+      } catch (e) {
+        errors.push(`${e?.message || "Fetch error"} on ${u.split("/").slice(-2).join("/")}`);
+      }
+    }
+    if (recovered.length > 0) {
+      db.rms = deriveActiveRms(db.users, db.brokers);
+      await adapter.saveBrokers(recovered);
+    } else if (errors.length > 0) {
+      throw makeErr(`Could not fetch old Vercel Blobs: ${errors.join("; ")}`, 502);
+    }
     return db;
   }
 
